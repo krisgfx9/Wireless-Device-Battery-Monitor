@@ -24,6 +24,7 @@ constexpr UINT WM_WIDGET_CLICK = WM_APP + 3;
 constexpr UINT_PTR TIMER_DEBOUNCE = 1;
 constexpr UINT_PTR TIMER_WIDGET = 2;
 constexpr DWORD POLL_INTERVAL_MS = 60 * 1000;
+constexpr int DEFAULT_BATTERY_GRACE_SEC = 180;
 constexpr int LOW_BATTERY = 15;
 constexpr UINT PLACEHOLDER_ID = 1;
 
@@ -53,8 +54,11 @@ bool g_hideLastKnown =
 struct TrayEntry {
     UINT uid = 0;
     DeviceStatus st;
-    int lastPct = -1; // last known percentage, kept while the device sleeps
-    ULONGLONG lastSeen = 0;
+    int lastPct = -1;
+    std::wstring lastLevelText;
+    std::wstring lastBatteryTime;
+    ULONGLONG lastBatteryTick = 0;
+    bool missing = false;
     bool added = false;
     bool lowWarned = false;
     std::wstring
@@ -248,14 +252,21 @@ std::wstring StatusText(const TrayEntry &e) {
         t = s.levelText;
     else if (s.percent >= 0)
         t = std::to_wstring(s.percent) + L"%";
-    else if (e.lastPct >= 0)
-        t = std::to_wstring(e.lastPct) + L"% (last known)";
+    else if (e.lastPct >= 0) {
+        t = e.lastLevelText.empty() ? std::to_wstring(e.lastPct) + L"%"
+                                    : e.lastLevelText;
+        t += L" (last known)";
+    }
     else
         t = L"unknown";
     if (s.charging)
         t += L", charging";
     if (s.asleep)
         t += L", asleep";
+    if (e.missing)
+        t += L", no reading this scan";
+    if (!e.lastBatteryTime.empty())
+        t += L" | Last read: " + e.lastBatteryTime;
     return t;
 }
 
@@ -384,8 +395,7 @@ void UpdateWidget() {
         WidgetItem it;
         it.kind = e->st.kind;
         it.percent = e->st.percent >= 0 ? e->st.percent : e->lastPct;
-        if (e->st.percent >= 0)
-            it.text = e->st.levelText;
+        it.text = e->st.percent >= 0 ? e->st.levelText : e->lastLevelText;
         it.charging = e->st.charging;
         it.dim = e->st.percent < 0;
         it.low = !it.charging && it.percent >= 0 && it.percent <= LOW_BATTERY;
@@ -401,37 +411,53 @@ void UpdateWidget() {
 }
 
 void OnResults(std::vector<DeviceStatus> &results) {
+    const ULONGLONG now = GetTickCount64();
+    SYSTEMTIME localTime{};
+    GetLocalTime(&localTime);
+    wchar_t timestamp[32];
+    swprintf(timestamp, ARRAYSIZE(timestamp), L"%02u/%02u %02u:%02u:%02u",
+             unsigned(localTime.wDay), unsigned(localTime.wMonth),
+             unsigned(localTime.wHour), unsigned(localTime.wMinute),
+             unsigned(localTime.wSecond));
     std::map<std::wstring, bool> seen;
     for (auto &s : results) {
         auto &e = g_entries[s.key];
         if (!e.uid)
             e.uid = StableId(s.key);
         e.st = s;
-        if (s.percent >= 0)
+        e.missing = false;
+        if (s.connected && !s.asleep && s.percent >= 0 && s.percent <= 100) {
             e.lastPct = s.percent;
-        e.lastSeen = GetTickCount64();
+            e.lastLevelText = s.levelText;
+            e.lastBatteryTick = now;
+            e.lastBatteryTime = timestamp;
+        } else {
+            e.st.percent = -1;
+        }
         seen[s.key] = true;
-        ApplyEntry(e);
     }
     for (auto it = g_entries.begin(); it != g_entries.end();) {
         auto &e = it->second;
-        // Some receivers drop sleeping devices from the link; keep showing the
-        // last value for a while.
-        bool inGrace =
-            !seen.count(it->first) && e.st.graceSec > 0 && e.st.connected &&
-            GetTickCount64() - e.lastSeen < (ULONGLONG)e.st.graceSec * 1000;
-        if (inGrace) {
-            e.st.percent = -1;
-            e.st.asleep = true;
-            ApplyEntry(e);
+        const int graceSec = e.st.graceSec > 0 ? e.st.graceSec
+                                                : DEFAULT_BATTERY_GRACE_SEC;
+        if (!e.st.connected || now - e.lastBatteryTick >= ULONGLONG(graceSec) * 1000) {
+            e.lastPct = -1;
+            e.lastLevelText.clear();
         }
-        if (!seen.count(it->first) && !inGrace) {
+        if (!seen.count(it->first) && e.st.connected && e.lastPct >= 0) {
+            e.st.percent = -1;
+            e.st.asleep = false;
+            e.st.charging = false;
+            e.missing = true;
+        }
+        if (!seen.count(it->first) && (!e.st.connected || e.lastPct < 0)) {
             if (it->second.added)
                 TrayDelete(it->second.uid);
             if (it->second.icon)
                 DestroyIcon(it->second.icon);
             it = g_entries.erase(it);
         } else {
+            ApplyEntry(e);
             ++it;
         }
     }
