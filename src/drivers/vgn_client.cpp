@@ -21,6 +21,7 @@
 #include "vgn_protocol.h"
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 
 namespace {
@@ -205,6 +206,26 @@ DeviceKind KindOf(const DeviceEntry& e) {
     }
 }
 
+int DisplayPercent(const DeviceEntry& e, const Reading& r) {
+    if (e.vid != 0x391D || e.pid != 0x1A05 || r.millivolts == 0) return r.percent;
+
+    // VGN HUB (https://hub.vgnlab.com/) uses 5% voltage breakpoints for this receiver.
+    // On a Dragonfly 3 Master+, 4067 mV gave 92% in the vendor UI while the report byte was 65%.
+    static constexpr std::array voltages = {
+        3050, 3420, 3480, 3540, 3600, 3660, 3720, 3760, 3800, 3840, 3880,
+        3920, 3940, 3960, 3980, 4000, 4020, 4040, 4060, 4080, 4110,
+    };
+    if (r.millivolts >= voltages.back()) return r.charging ? 99 : 100;
+    if (r.millivolts <= voltages.front()) return 1;
+    if (r.millivolts == 3540) return 16;  // VGN HUB's adjustment at its 15% breakpoint.
+
+    auto upper = std::lower_bound(voltages.begin(), voltages.end(), r.millivolts);
+    const int lowerPercent = 5 * (int)(upper - voltages.begin() - 1);
+    const int span = *upper - *(upper - 1);
+    const int offset = r.millivolts - *(upper - 1);
+    return lowerPercent + (5 * offset + span / 2) / span;
+}
+
 }  // namespace
 
 void PollVgnClient(PollContext& ctx) {
@@ -250,7 +271,7 @@ void PollVgnClient(PollContext& ctx) {
             s.name = KindName(*e, HidProduct(*c));
             s.kind = KindOf(*e);
             s.via = e->receiver ? L"2.4 GHz receiver" : (r.wired ? L"USB cable" : L"USB");
-            s.percent = r.percent;
+            s.percent = DisplayPercent(*e, r);
             s.charging = r.charging;
             s.millivolts = r.millivolts;
             // VGN devices only refresh their level every few seconds; keep the last value across
