@@ -49,7 +49,10 @@ Dragonfly / Y2 mouse reports e.g. 87 or 41. Nothing in the client multiplies or 
   plainly wrong: the `>` / `<` pair does not cover `voltage === 4110`, so a full battery reads **0%**
   at exactly that millivolt. Anything at or below 15% is also pinned to a flat 15. That is why a
   widget watching the vendor app drifts from the real value; the protocol byte itself is a uniform
-  1%.
+  1%. On the Dragonfly 3 Master+ receiver (`391D:1A05`, verified on Windows), the HID reply gave
+  65% and 4067 mV while VGN HUB showed 92%. BatteryHub applies the voltage curve to this receiver
+  when voltage is present and falls back to the reported percentage otherwise. It clamps at
+  4110 mV and updates from the latest reply without using the web client's stored history.
 * `Rongyuan` (Neon75 / Neon68 keyboards) hides a real 0: a 0 reply is mapped to 100, because the
   client reads 0 as "not ready yet" (`result[1] || 100`). `vgn-ry-mouse` does *not* do this — it
   takes `result[1]` (feature 138) or `result[2]` (dongle) verbatim. This driver keeps the 0 and

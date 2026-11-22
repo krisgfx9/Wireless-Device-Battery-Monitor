@@ -86,6 +86,36 @@ int main() {
         assert(ctx.IsClaimed(0x3554, 0xFB3D));
     }
 
+    // ---- Dragonfly 3 Master+: the receiver uses VGN HUB's voltage-derived display level -------
+    {
+        const HidColl receiver = Collection(0x391D, 0x1A05, L"dragonfly", 0xFF02, 2, 17, false);
+        const struct { int mv; bool charging; int expected; } cases[] = {
+            { 4067, false, 92 },  // observed: report byte 65, VGN HUB 92
+            { 4065, false, 91 },  // round to the nearest percent
+            { 0, false, 65 },     // no voltage in the reply
+            { 3050, false, 1 },
+            { 3540, false, 16 },
+            { 4110, false, 100 },
+            { 4150, true, 99 },
+        };
+        for (const auto& test : cases) {
+            std::vector<BYTE> reply = { 0x08, 0x04, 0x00, 0x00, 0x00, 0x02, 65 };
+            reply.resize(17);
+            reply[7] = test.charging;
+            reply[8] = (BYTE)(test.mv >> 8);
+            reply[9] = (BYTE)test.mv;
+            reports = { { L"dragonfly", { reply } } };
+
+            PollContext ctx;
+            ctx.colls = { receiver };
+            PollVgnClient(ctx);
+            assert(ctx.out.size() == 1 && ctx.IsClaimed(0x391D, 0x1A05));
+            const auto& s = ctx.out[0];
+            assert(s.percent == test.expected && s.millivolts == test.mv && s.charging == test.charging);
+            assert(s.kind == DeviceKind::Mouse && s.via == L"2.4 GHz receiver");
+        }
+    }
+
     // ---- No answer at all: the device is neither claimed nor reported as 0% ------------------
     {
         PollContext ctx;
@@ -95,11 +125,11 @@ int main() {
         assert(ctx.out.empty() && ctx.claimed.empty());
     }
 
-    // ---- S99 dongle: the right collection is used even when the keyboard one comes first -----
+    // ---- S87 dongle: the right collection is used even when the keyboard one comes first -----
     {
         PollContext ctx;
-        ctx.colls = { Collection(0x320F, 0x5088, L"kbd-collection", 0x0001, 6, 64, false),
-                      Collection(0x320F, 0x5088, L"vendor", 0xFF1C, 146, 64, false) };
+        ctx.colls = { Collection(0x373B, 0x1029, L"kbd-collection", 0x0001, 6, 64, false),
+                      Collection(0x373B, 0x1029, L"vendor", 0xFF1C, 146, 64, false) };
         std::vector<BYTE> reply(64, 0);
         reply[0] = 0x04;  // report id
         reply[3] = 0x1A;  // GetBatterLevel echoes at +2
@@ -112,10 +142,10 @@ int main() {
         assert(ctx.out[0].kind == DeviceKind::Keyboard);
     }
 
-    // ---- A sleeping S99 answers 0xFF: not reported, not claimed -----------------------------
+    // ---- A sleeping S87 answers 0xFF: not reported, not claimed -----------------------------
     {
         PollContext ctx;
-        ctx.colls = { Collection(0x320F, 0x5088, L"asleep", 0xFF1C, 146, 64, false) };
+        ctx.colls = { Collection(0x373B, 0x1029, L"asleep", 0xFF1C, 146, 64, false) };
         std::vector<BYTE> asleep = { 0x04, 0x00, 0x00, 0xFF, 0x06, 0x00, 0x00, 0x00, 0x00 };
         asleep.resize(64, 0);
         reports = { { L"asleep", { asleep } } };
