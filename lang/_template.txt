@@ -227,6 +227,7 @@ Could not initialize the Windows network connection. =
 Could not monitor the update installer. = 
 Could not prepare the update helper. Your current version was kept. = 
 Could not start the update helper. Your current version was kept. = 
+Current version: {version} =
 Download and install = 
 Downloading and verifying the update = 
 GitHub could not provide update information. Please try again later. = 
