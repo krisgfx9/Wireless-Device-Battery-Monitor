@@ -13,6 +13,9 @@
 //   11 00 <level> <charging>                                   single battery
 //   11 01 <left> <left charging> <right> <right charging>      earbuds (0 = earbud not connected)
 //   11 0A <level> <charging>                                   case
+// Protocol v2 (WF-C510, WF-1000XM4/XM5, LinkBuds, WH-1000XM5 ...; the protocol info reply has an
+// 8-byte payload instead of 4): request 22 <type>, reply 23 <type> ..., same layouts as above,
+// with type 00 = headphones, 01 or 09 = left + right earbuds, 0A = case.
 // Source: Gadgetbridge (devices/sony/headphones: Message.java, MessageType.java,
 // protocol/impl/v1/SonyProtocolImplV1.java, PayloadTypeV1.java, BatteryType.java).
 #include <cstddef>
@@ -24,6 +27,9 @@ namespace SonyMdr {
 constexpr std::uint8_t kStart = 0x3E, kEnd = 0x3C, kEscape = 0x3D;
 constexpr std::uint8_t kTypeAck = 0x01, kTypeCommand = 0x0C;
 constexpr std::uint8_t kBatterySingle = 0x00, kBatteryDual = 0x01, kBatteryCase = 0x0A;
+constexpr std::uint8_t kBatteryDualV2 = 0x09;  // v2 only (older v2 models); 0x01 is also dual in v2
+constexpr std::uint8_t kBatteryRequestV1 = 0x10, kBatteryReplyV1 = 0x11;
+constexpr std::uint8_t kBatteryRequestV2 = 0x22, kBatteryReplyV2 = 0x23;
 
 struct Message {
     std::uint8_t type = 0;
@@ -98,14 +104,28 @@ struct Battery {
     int level = -1;      // headphones, or the lower earbud
     int left = -1, right = -1, caseLevel = -1;
     bool charging = false;
+    bool leftCharging = false, rightCharging = false;
     bool dual = false;
 };
 
 inline int Level(std::uint8_t v) { return v <= 100 ? v : -1; }
 
-// Applies a battery reply (payload starting with 0x11) to `b`. Returns false for other payloads.
+// Applies a battery reply (payload starting with 0x11, or 0x23 / 0x25 in protocol v2) to `b`.
+// Returns false for other payloads.
 inline bool ParseBattery(const std::vector<std::uint8_t>& p, Battery& b) {
-    if (p.size() < 4 || p[0] != 0x11) return false;
+    if (p.size() < 4) return false;
+    if (p[0] == kBatteryReplyV2 || p[0] == 0x25) {
+        if (p[1] == kBatteryDualV2) {  // same layout as v1 dual
+            std::vector<std::uint8_t> q(p);
+            q[0] = kBatteryReplyV1;
+            q[1] = kBatteryDual;
+            return ParseBattery(q, b);
+        }
+        std::vector<std::uint8_t> q(p);
+        q[0] = kBatteryReplyV1;
+        return ParseBattery(q, b);
+    }
+    if (p[0] != kBatteryReplyV1) return false;
     if (p[1] == kBatterySingle) {
         b.level = Level(p[2]);
         b.charging = p[3] == 1;
@@ -115,7 +135,9 @@ inline bool ParseBattery(const std::vector<std::uint8_t>& p, Battery& b) {
         b.dual = true;
         b.left = p[2] >= 1 ? Level(p[2]) : -1;
         b.right = p[4] >= 1 ? Level(p[4]) : -1;
-        b.charging = p[3] == 1 || p[5] == 1;
+        b.leftCharging = p[3] == 1;
+        b.rightCharging = p[5] == 1;
+        b.charging = b.leftCharging || b.rightCharging;
         if (b.left >= 0 && b.right >= 0) b.level = b.left < b.right ? b.left : b.right;
         else b.level = b.left >= 0 ? b.left : b.right;
         return b.level >= 0;

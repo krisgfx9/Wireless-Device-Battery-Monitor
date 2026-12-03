@@ -51,7 +51,9 @@ std::vector<Headphones> FindConnectedSony() {
     for (DWORD i = 0; SetupDiEnumDeviceInfo(di, i, &dd); i++) {
         if (!SetupDiGetDeviceInstanceIdW(di, &dd, inst, 512, nullptr)) continue;
         std::wstring id = Upper(inst);
-        if (id.find(L"_VID&0002054C_") == std::wstring::npos) continue;
+        // Vendor id source 2 (USB) on most models, 1 (Bluetooth SIG) on others such as the WF-C510.
+        if (id.find(L"_VID&0002054C_") == std::wstring::npos && id.find(L"_VID&0001054C_") == std::wstring::npos)
+            continue;
         size_t tail = id.rfind(L"_C00000000");
         if (tail == std::wstring::npos || tail < 12) continue;
         sony.insert(id.substr(tail - 12, 12));
@@ -171,13 +173,25 @@ bool ReadBattery(ULONGLONG addr, const GUID& service, SonyMdr::Battery& b) {
     if (connect(s, (sockaddr*)&sa, sizeof(sa)) == 0 || (WSAGetLastError() == WSAEWOULDBLOCK && WaitSocket(s, true, 4000))) {
         Session ses(s);
         SonyMdr::Message m;
-        ses.Ask({ 0x00, 0x00 }, 0x01, 1200, m);  // protocol info; the answer itself is not needed
-        if (ses.Ask({ 0x10, SonyMdr::kBatterySingle }, 0x11, 1200, m) && SonyMdr::ParseBattery(m.payload, b) &&
-            !b.dual) {
+        // Protocol info: a 4-byte answer means protocol v1, 8 bytes means v2 (WF-C510, XM4/XM5,
+        // LinkBuds ...), which asks for the battery with 22 / 23 instead of 10 / 11.
+        bool v2 = ses.Ask({ 0x00, 0x00 }, 0x01, 1200, m) && m.payload.size() >= 8;
+        std::uint8_t req = v2 ? SonyMdr::kBatteryRequestV2 : SonyMdr::kBatteryRequestV1;
+        std::uint8_t rep = v2 ? SonyMdr::kBatteryReplyV2 : SonyMdr::kBatteryReplyV1;
+        auto dual = [&](std::uint8_t type) {
+            if (!ses.Ask({ req, type }, rep, 1200, m) || !SonyMdr::ParseBattery(m.payload, b) || !b.dual) return false;
+            if (ses.Ask({ req, SonyMdr::kBatteryCase }, rep, 800, m)) SonyMdr::ParseBattery(m.payload, b);
+            return b.level >= 0;
+        };
+        if (v2) {
+            // Earbuds first: v2 earbuds may also answer the single-battery request, with one value only.
+            ok = dual(SonyMdr::kBatteryDual) || dual(SonyMdr::kBatteryDualV2) ||
+                 (ses.Ask({ req, SonyMdr::kBatterySingle }, rep, 1200, m) && SonyMdr::ParseBattery(m.payload, b));
+        } else if (ses.Ask({ req, SonyMdr::kBatterySingle }, rep, 1200, m) && SonyMdr::ParseBattery(m.payload, b) &&
+                   !b.dual) {
             ok = true;
-        } else if (ses.Ask({ 0x10, SonyMdr::kBatteryDual }, 0x11, 1200, m) && SonyMdr::ParseBattery(m.payload, b)) {
-            ok = b.level >= 0;
-            if (ses.Ask({ 0x10, SonyMdr::kBatteryCase }, 0x11, 800, m)) SonyMdr::ParseBattery(m.payload, b);
+        } else {
+            ok = dual(SonyMdr::kBatteryDual);
         }
     }
     closesocket(s);
@@ -204,6 +218,9 @@ void PollSonyHeadphones(PollContext& ctx) {
         if (b.dual) {
             s.detail = L"L " + Pct(b.left) + L", R " + Pct(b.right);
             if (b.caseLevel >= 0) s.detail += L", case " + Pct(b.caseLevel);
+            if (b.left >= 0) s.batteries.push_back({ L"Left", b.left, b.leftCharging, false });
+            if (b.right >= 0) s.batteries.push_back({ L"Right", b.right, b.rightCharging, false });
+            if (b.caseLevel >= 0) s.batteries.push_back({ L"Case", b.caseLevel, false, false });
         }
         s.graceSec = 180;  // a busy link (Headphones Connect open on a phone) should not make them flicker
         ctx.out.push_back(s);
