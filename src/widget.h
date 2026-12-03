@@ -12,6 +12,9 @@ struct WidgetItem {
     DeviceKind kind = DeviceKind::Other;
     int  percent  = -1;     // -1 = unknown
     std::wstring text;      // shown instead of the percentage when set (coarse levels like "Low")
+    int  budLeft  = -1;     // earbuds: each one's level, drawn as "[left bud] 80 [right bud] 75" (-1 = none)
+    int  budRight = -1;
+    int  budCase  = -1;     // the charging case, drawn after the buds when known
     bool charging = false;
     bool full     = false;  // on power and fully charged: a green check mark instead of the bolt
     bool dim      = false;  // asleep / stale value

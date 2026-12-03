@@ -1,4 +1,8 @@
 #include "widget.h"
+
+#include <cctype>
+#include <cstdlib>
+#include <iterator>
 #include "myfinder_layout.h"
 #include "../native/composition_surface.h"
 #include "../native/finder_order_guard.h"
@@ -612,6 +616,7 @@ wchar_t Glyph(DeviceKind k, bool bluetooth) {
         default:                   return bluetooth ? 0xE702 : 0xE772;  // Bluetooth / Devices
     }
 }
+constexpr int kLowBuds = 15;                 // an earbud at or below this is drawn red
 constexpr wchar_t kBolt = 0xE945;            // LightningBolt
 constexpr wchar_t kCheck = 0xE73E;           // CheckMark, in place of the bolt once fully charged
 constexpr wchar_t kWifi = 0xE701;            // Wifi: device on a 2.4 GHz receiver (PR #2277)
@@ -780,6 +785,161 @@ void RingMasks(int d, double stroke, double fraction, Mask& track, Mask& arc) {
         }
 }
 
+// Earbud and charging case icons for the strip, drawn from SVG path data (24 x 24 view box) taken from
+// SVG Repo (svgrepo.com, "airpod" icons). Only absolute / relative M L H V C Z are needed.
+struct SvgPath { const char* d; bool evenOdd; };
+const SvgPath kBudIcon[] = {
+    { "M8.44868 7.31623C8.62333 6.79228 8.34017 6.22596 7.81623 6.05132C7.29228 5.87667 6.72596 6.15983 6.55132 6.68377"
+      "C6.15834 7.86271 6.15834 9.13729 6.55132 10.3162C6.72596 10.8402 7.29228 11.1233 7.81623 10.9487"
+      "C8.34017 10.774 8.62333 10.2077 8.44868 9.68377C8.19255 8.91537 8.19255 8.08463 8.44868 7.31623Z", false },
+    { "M10 1.41364C5.60944 1.41364 3.00002 4.67876 3 8.12657L3 8.81363C3 9.63731 3.22822 10.7535 3.47829 11.7668"
+      "C3.71454 12.7241 3.99547 13.6851 4.20017 14.3853L4.25179 14.562C4.68481 16.0458 6.04757 19.6526 6.57233 20.9428"
+      "C7.13504 22.3264 8.68364 22.974 10.0764 22.6314C11.751 22.2194 12.7892 20.4893 12.1281 18.8413"
+      "C11.763 17.9311 11.0079 15.923 10.4863 14.4234C10.6197 14.4288 10.7539 14.4315 10.8889 14.4315"
+      "C12.8588 14.4315 14.6852 13.8569 16.0882 12.8768C16.9121 13.4987 18.0733 13.6591 19.0991 13.0816L20.3443 12.3806"
+      "C21.3671 11.8048 22 10.7223 22 9.54854V6.38784C22 5.21412 21.3671 4.13158 20.3443 3.55578L19.0991 2.85473"
+      "C17.9528 2.20942 16.6373 2.48556 15.8124 3.29744C14.1944 2.15558 12.087 1.41364 10 1.41364Z"
+      "M17 8.95455C17 8.95305 17 8.95159 17 8.95017L17 5.24832C17.002 4.67619 17.6188 4.31654 18.1179 4.59754"
+      "L19.3632 5.29859C19.7566 5.52005 20 5.93641 20 6.38784V9.54854C20 9.99997 19.7566 10.4163 19.3632 10.6378"
+      "L18.1179 11.3388C17.618 11.6203 17 11.259 17 10.6853V8.95455Z"
+      "M15 5.2458V5.18677C13.6675 4.12647 11.7976 3.41364 10 3.41364C6.78133 3.41364 5.00001 5.71479 5 8.12657"
+      "L5 8.81364C5 9.36719 5.16871 10.2692 5.42004 11.2876C5.64555 12.2015 5.91498 13.1233 6.12083 13.8275"
+      "L6.1717 14.0016C6.57441 15.3816 7.90433 18.9092 8.42496 20.1894C8.56712 20.5389 9.04512 20.8255 9.59859 20.6893"
+      "C10.2206 20.5363 10.4326 19.9865 10.2719 19.5859C9.76838 18.3308 8.50607 14.9498 8.11549 13.6114"
+      "C7.88932 12.8363 8.57289 12.1248 9.33928 12.2791C9.83188 12.3782 10.3512 12.4315 10.8889 12.4315"
+      "C12.4237 12.4315 13.7983 11.9982 14.8293 11.3145L14.8341 11.2846C14.87 11.0547 14.9015 10.7407 14.9272 10.4018"
+      "C14.9782 9.72944 14.9996 9.05775 15 8.95302V5.25109C15 5.24933 15 5.24756 15 5.2458Z", true },
+};
+const SvgPath kCaseIcon[] = {
+    { "M15.1199 22.75H8.87988C4.84988 22.75 2.43988 21.96 1.99988 17.91C1.91988 17.33 1.87988 16.64 1.87988 15.75V8.25"
+      "C1.87988 7.39 1.91988 6.68 1.99988 6.08C2.45988 2.02 4.76988 1.25 8.88988 1.25H15.1399"
+      "C19.2599 1.25 21.5799 2.02 22.0199 6.1C22.1199 6.77 22.1399 7.53 22.1399 8.25V15.75"
+      "C22.1399 16.62 22.0999 17.31 22.0199 17.93C21.5599 21.98 19.2399 22.75 15.1199 22.75Z"
+      "M8.87988 2.75C4.62988 2.75 3.76988 3.67 3.47988 6.26C3.39988 6.81 3.36988 7.46 3.36988 8.25V15.75"
+      "C3.36988 16.57 3.40988 17.19 3.47988 17.72C3.76988 20.33 4.61988 21.25 8.87988 21.25H15.1199"
+      "C19.3699 21.25 20.2299 20.33 20.5199 17.75C20.5899 17.2 20.6299 16.55 20.6299 15.75V8.25"
+      "C20.6299 7.59 20.6199 6.89 20.5299 6.29C20.2399 3.67 19.3899 2.75 15.1299 2.75H8.87988Z", false },
+    { "M21.2299 9.67001H17.1299C16.7199 9.67001 16.3799 9.33001 16.3799 8.92001C16.3799 8.51001 16.7199 8.17001 17.1299 8.17001"
+      "H21.2299C21.6399 8.17001 21.9799 8.51001 21.9799 8.92001C21.9799 9.33001 21.6399 9.67001 21.2299 9.67001Z", false },
+    { "M6.87002 9.67001H2.77002C2.36002 9.67001 2.02002 9.33001 2.02002 8.92001C2.02002 8.51001 2.36002 8.17001 2.77002 8.17001"
+      "H6.87002C7.28002 8.17001 7.62002 8.51001 7.62002 8.92001C7.62002 9.33001 7.28002 9.67001 6.87002 9.67001Z", false },
+    { "M15.0801 11.72H8.92012C8.17012 11.72 7.45012 11.42 6.93012 10.88C6.41012 10.38 6.12012 9.67 6.12012 8.92"
+      "C6.12012 7.38 7.38012 6.12 8.92012 6.12H15.0701C15.8201 6.12 16.5401 6.43 17.0601 6.96"
+      "C17.5801 7.47 17.8801 8.17 17.8801 8.92C17.8801 10.46 16.6201 11.72 15.0801 11.72Z"
+      "M8.92012 7.62C8.20012 7.62 7.62012 8.2 7.62012 8.92C7.62012 9.27 7.75012 9.58999 7.99012 9.81999"
+      "C8.24012 10.08 8.57012 10.22 8.92012 10.22H15.0801C15.8001 10.22 16.3801 9.64 16.3801 8.92"
+      "C16.3801 8.58 16.2401 8.26 16.0001 8.02C15.7501 7.76 15.4201 7.62 15.0701 7.62H8.92012Z", false },
+};
+
+struct Edge { double x0, y0, x1, y1; };
+
+// Flattens SVG path data into straight edges (curves split into 16 segments).
+std::vector<Edge> FlattenSvg(const char* d) {
+    std::vector<Edge> e;
+    double x = 0, y = 0, sx = 0, sy = 0;
+    char cmd = 0;
+    const char* p = d;
+    auto num = [&](double& v) {
+        while (*p == ' ' || *p == ',') p++;
+        char* end = nullptr;
+        v = strtod(p, &end);
+        bool ok = end != p;
+        p = end;
+        return ok;
+    };
+    auto line = [&](double nx, double ny) { e.push_back({ x, y, nx, ny }); x = nx; y = ny; };
+    for (;;) {
+        while (*p == ' ' || *p == ',') p++;
+        if (!*p) break;
+        if (isalpha((unsigned char)*p)) cmd = *p++;
+        bool rel = islower((unsigned char)cmd) != 0;
+        double ox = rel ? x : 0, oy = rel ? y : 0;
+        double a[6];
+        switch (toupper((unsigned char)cmd)) {
+            case 'M':
+                if (!num(a[0]) || !num(a[1])) return e;
+                x = sx = ox + a[0]; y = sy = oy + a[1];
+                cmd = rel ? 'l' : 'L';  // further pairs are lines
+                break;
+            case 'L':
+                if (!num(a[0]) || !num(a[1])) return e;
+                line(ox + a[0], oy + a[1]);
+                break;
+            case 'H':
+                if (!num(a[0])) return e;
+                line(ox + a[0], y);
+                break;
+            case 'V':
+                if (!num(a[0])) return e;
+                line(x, oy + a[0]);
+                break;
+            case 'C': {
+                for (double& v : a) if (!num(v)) return e;
+                double x0 = x, y0 = y;
+                for (int i = 1; i <= 16; i++) {
+                    double t = i / 16.0, u = 1 - t;
+                    double bx = u * u * u * x0 + 3 * u * u * t * (ox + a[0]) + 3 * u * t * t * (ox + a[2]) + t * t * t * (ox + a[4]);
+                    double by = u * u * u * y0 + 3 * u * u * t * (oy + a[1]) + 3 * u * t * t * (oy + a[3]) + t * t * t * (oy + a[5]);
+                    line(bx, by);
+                }
+                break;
+            }
+            case 'Z':
+                line(sx, sy);
+                break;
+            default:
+                return e;
+        }
+    }
+    return e;
+}
+
+// Coverage mask of an icon made of SVG paths in a 24 x 24 view box, `size` pixels square before it is
+// cropped to its ink. `mirror` flips it left to right (the other earbud). 4x4 supersampled.
+Mask SvgMask(const SvgPath* paths, size_t count, int size, bool mirror) {
+    std::vector<std::pair<std::vector<Edge>, bool>> shapes;
+    for (size_t i = 0; i < count; i++) shapes.push_back({ FlattenSvg(paths[i].d), paths[i].evenOdd });
+    double scale = size / 24.0;
+    std::vector<BYTE> full((size_t)size * size, 0);
+    for (int y = 0; y < size; y++)
+        for (int x = 0; x < size; x++) {
+            int c = 0;
+            for (int sy = 0; sy < 4; sy++)
+                for (int sxi = 0; sxi < 4; sxi++) {
+                    double px = (x + (sxi + 0.5) / 4) / scale, py = (y + (sy + 0.5) / 4) / scale;
+                    if (mirror) px = 24 - px;
+                    bool in = false;
+                    for (const auto& sh : shapes) {
+                        int wind = 0;
+                        for (const Edge& g : sh.first) {
+                            if ((g.y0 <= py) == (g.y1 <= py)) continue;
+                            double ix = g.x0 + (py - g.y0) * (g.x1 - g.x0) / (g.y1 - g.y0);
+                            if (ix > px) wind += g.y1 > g.y0 ? 1 : -1;
+                        }
+                        if (sh.second ? (wind & 1) : wind != 0) { in = true; break; }
+                    }
+                    if (in) c++;
+                }
+            full[(size_t)y * size + x] = (BYTE)(c * 255 / 16);
+        }
+    Mask m;
+    int x0 = size, y0 = size, x1 = -1, y1 = -1;
+    for (int y = 0; y < size; y++)
+        for (int x = 0; x < size; x++)
+            if (full[(size_t)y * size + x]) { x0 = std::min(x0, x); x1 = std::max(x1, x); y0 = std::min(y0, y); y1 = std::max(y1, y); }
+    if (x1 < 0) return m;
+    m.w = x1 - x0 + 1;
+    m.h = y1 - y0 + 1;
+    m.a.resize((size_t)m.w * m.h);
+    for (int y = 0; y < m.h; y++)
+        for (int x = 0; x < m.w; x++) m.a[(size_t)y * m.w + x] = full[(size_t)(y0 + y) * size + x0 + x];
+    return m;
+}
+
+// The left earbud is drawn as in the SVG (ear tip pointing right); the right one is its mirror image.
+Mask EarbudMask(int h, bool right) { return SvgMask(kBudIcon, std::size(kBudIcon), h, right); }
+Mask CaseMask(int h) { return SvgMask(kCaseIcon, std::size(kCaseIcon), h, false); }
+
 // Three arrangements of the same pieces:
 //  * normal: "[icon] 30%  [icon] 93%" in one row (unchanged default)
 //  * stacked (menu option, from PR #525): each device's icon above its percentage, to save width;
@@ -829,11 +989,26 @@ std::vector<Piece> Layout(int barW, int barH, int& width, int& height) {
         bool mark = it.charging || it.full;  // bolt while charging, green check mark once full
         bool link = !mark && g_connectionIcons && it.wirelessLink;  // wireless mark otherwise (opt-in)
         size_t glyph = out.size();
+        const size_t first = glyph;  // every piece of this device, for the hover card
         slots.push_back({ (int)glyph, (int)glyph + 1, mark || link ? (int)glyph + 2 : -1 });
         bool branded = it.accent != Accent::None;
         BrandColor bc = AccentColor(it.accent, g_light);
         Rgb accent{ bc.r, bc.g, bc.b };
-        Piece icon{ RenderMask(std::wstring(1, Glyph(it.kind, it.bluetooth)), icons, g_light), branded ? accent : fg, a, Px(5) };
+        const bool buds = it.budLeft >= 0 || it.budRight >= 0;
+        // Earbuds in the one-row layout: "[left bud] 80  [right bud] 75", each level next to its own bud.
+        const bool budRow = buds && !(g_stacked || barH > barW);
+        const int budH = Px(19);
+        if (budRow && it.budLeft >= 0 && it.budRight >= 0) {
+            Piece lb{ EarbudMask(budH, false), branded ? accent : fg, a, Px(4) };
+            out.push_back(std::move(lb));
+            Rgb lc = !it.charging && it.budLeft <= kLowBuds ? red : fg;
+            out.push_back({ RenderMask(std::to_wstring(it.budLeft) + (g_showPercentSign ? L"%" : L""), text, g_light), lc, a, Px(8) });
+            glyph = out.size();  // the right bud's pieces carry the bolt and caption below
+            slots.back() = { (int)glyph, (int)glyph + 1, mark || link ? (int)glyph + 2 : -1 };
+        }
+        Piece icon{ buds ? EarbudMask(budH, budRow && it.budRight >= 0)
+                         : RenderMask(std::wstring(1, Glyph(it.kind, it.bluetooth)), icons, g_light),
+                    branded ? accent : fg, a, budRow ? Px(4) : Px(5) };
         if (branded && !it.dim) {
             icon.haloR = Px(3);
             icon.halo = Halo(icon.m, icon.haloR);
@@ -842,12 +1017,27 @@ std::vector<Piece> Layout(int barW, int barH, int& width, int& height) {
         icon.charging = g_animateCharging && it.charging && !it.full;
         out.push_back(std::move(icon));
         std::wstring t = !it.text.empty() ? it.text : it.percent >= 0 ? std::to_wstring(it.percent) + (g_showPercentSign ? L"%" : L"") : L"?";
+        if (budRow) {
+            int v = it.budRight >= 0 ? it.budRight : it.budLeft;
+            t = std::to_wstring(v) + (g_showPercentSign ? L"%" : L"");
+            tc = !it.charging && v <= kLowBuds ? red : fg;
+        } else if (buds && it.text.empty() && it.budLeft >= 0 && it.budRight >= 0) {
+            t = std::to_wstring(it.budLeft) + L" · " + std::to_wstring(it.budRight);  // stacked / vertical: "80 · 75"
+        }
         Piece label{ RenderMask(t, text, g_light), tc, a, mark || link ? Px(2) : 0 };
-        if (branded && it.percent >= 0) {
+        if (branded && it.percent >= 0 && !budRow) {
             label.barPct = it.percent;
             label.barColor = it.low ? red : accent;
         }
-        out.push_back(std::move(label));
+        if (budRow && it.budCase >= 0) {
+            label.gapAfter = Px(8);
+            out.push_back(std::move(label));
+            out.push_back({ CaseMask(Px(18)), branded ? accent : fg, a, Px(4) });
+            out.push_back({ RenderMask(std::to_wstring(it.budCase) + (g_showPercentSign ? L"%" : L""), text, g_light), fg, a,
+                            mark || link ? Px(2) : 0 });
+        } else {
+            out.push_back(std::move(label));
+        }
         if (mark) out.push_back({ RenderMask(std::wstring(1, it.full ? kCheck : kBolt), bolt, g_light), it.full ? full : charge, a, 0 });
         else if (link) out.push_back({ RenderMask(std::wstring(1, kWifi), bolt, g_light), fg, a * 160 / 255, 0 });
         out.back().gapAfter = i + 1 < g_items.size() ? Px(14) : 0;
@@ -858,7 +1048,7 @@ std::vector<Piece> Layout(int barW, int barH, int& width, int& height) {
             c.by = out[glyph].m.h - c.m.h + Px(3);
             out.push_back(c);
         }
-        for (size_t k = glyph; k < out.size(); k++) out[k].item = (int)i;
+        for (size_t k = first; k < out.size(); k++) out[k].item = (int)i;
     }
     DeleteObject(icons);
     DeleteObject(bolt);

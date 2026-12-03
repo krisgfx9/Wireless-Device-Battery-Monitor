@@ -951,6 +951,14 @@ void UpdateWidget() {
                 it.text = battery_history::EstimatedRuntimeText(e->st.key);
             // Insufficient, stale or otherwise unavailable estimates keep the normal battery readout.
             if (it.text.empty()) it.text = T(e->st.levelText);
+            // Earbuds: the strip draws each one with its own icon instead of only the lower level.
+            if (it.text.empty()) {
+                for (const auto& b : e->st.batteries) {
+                    if (b.name == L"Left") it.budLeft = b.percent;
+                    else if (b.name == L"Right") it.budRight = b.percent;
+                    else if (b.name == L"Case") it.budCase = b.percent;
+                }
+            }
         }
         it.charging = !offline && !e->st.asleep && e->st.charging;
         it.full = !offline && (e->st.full || (e->st.charging && it.percent >= 100));
