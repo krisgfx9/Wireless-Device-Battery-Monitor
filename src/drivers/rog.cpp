@@ -8,6 +8,7 @@
 // MIT, itself based on G-Helper) and github.com/1gcat/BatteryTool.
 #include "drivers.h"
 
+#include <map>
 #include <set>
 
 #include <cwctype>
@@ -156,25 +157,66 @@ void AddOnce(PollContext& ctx, std::vector<std::wstring>& seen, const DeviceStat
 // product ids in 4-byte slots from byte 5), then read each one on its own channel of the receiver.
 void PollOmni(PollContext& ctx, std::vector<std::wstring>& seen) {
     if (ctx.IsClaimed(0x0B05, 0x1ACE)) return;
-    auto list = ctx.Find(0x0B05, 0x1ACE, [](const HidColl& c) { return c.iface == 2 && c.outLen() >= 12 && PathHas(c.path, L"col01"); });
-    if (list.empty()) return;
-    HidDev d;
-    std::vector<BYTE> r;
-    if (!d.Open(*list[0]) || Query(d, 0x01, 0xA0, 0x00, r) != Reply::Ok) return;
-    ctx.Claim(0x0B05, 0x1ACE);
-    for (size_t at = 5; at + 1 < r.size(); at += 4) {
-        USHORT pid = (USHORT)(r[at] | (r[at + 1] << 8));
-        if (!pid) break;
-        for (const Model& m : kModels) {
-            if (m.pid != pid || !m.reportId) continue;  // only the Omni-channel entry of that model
-            for (const HidColl* c : ctx.Find(0x0B05, 0x1ACE, [&](const HidColl& c) { return c.iface == 2 && c.outLen() >= 12 && PathHas(c.path, m.col); })) {
-                HidDev dev;
-                DeviceStatus s;
-                if (dev.Open(*c) && ReadModel(dev, m, s)) { AddOnce(ctx, seen, s); break; }
+    // Container IDs alone can be shared by unrelated USB devices. For this interface,
+    // the Windows HID path's device instance (without the collection-specific suffix)
+    // distinguishes physical receivers, even when VID/PID are identical.
+    auto receiverKey = [](std::wstring path) -> std::wstring {
+        for (auto& ch : path) ch = towlower(ch);
+        const std::wstring prefix = L"\\\\?\\hid#vid_0b05&pid_1ace&mi_02&col";
+        if (path.compare(0, prefix.size(), prefix) != 0) return {};
+        size_t first = path.find(L'#', prefix.size());
+        if (first != prefix.size() + 2) return {};
+        size_t last = path.find(L'#', first + 1);
+        if (last == std::wstring::npos || last == first + 1) return {};
+        std::wstring instance = path.substr(first + 1, last - first - 1);
+        size_t suffix = instance.rfind(L'&');
+        if (suffix != std::wstring::npos && instance.size() - suffix == 5 &&
+            instance.find_first_not_of(L"0123456789abcdef", suffix + 1) == std::wstring::npos) {
+            instance.resize(suffix);
+        }
+        return instance;
+    };
+    auto colls = ctx.Find(0x0B05, 0x1ACE, [](const HidColl& c) {
+        return c.iface == 2 && c.outLen() >= 12 &&
+               (PathHas(c.path, L"col01") || PathHas(c.path, L"col02") || PathHas(c.path, L"col03"));
+    });
+    std::map<std::wstring, std::vector<const HidColl*>> receivers;
+    for (const HidColl* c : colls) {
+        auto key = receiverKey(c->path);
+        if (!key.empty()) receivers[key].push_back(c);
+    }
+    bool queried = false;
+    for (const auto& entry : receivers) {
+        const auto& group = entry.second;
+        std::vector<BYTE> r;
+        bool paired = false;
+        for (const HidColl* c : group) {
+            if (!PathHas(c->path, L"col01")) continue;
+            HidDev d;
+            if (d.Open(*c) && Query(d, 0x01, 0xA0, 0x00, r) == Reply::Ok) {
+                paired = true;
+                break;
             }
-            break;
+        }
+        if (!paired) continue;
+        queried = true;
+        for (size_t at = 5; at + 1 < r.size(); at += 4) {
+            USHORT pid = (USHORT)(r[at] | (r[at + 1] << 8));
+            if (!pid) break;
+            for (const Model& m : kModels) {
+                if (m.pid != pid || !m.reportId) continue;
+                for (const HidColl* c : group) {
+                    if (!PathHas(c->path, m.col)) continue;
+                    HidDev dev;
+                    DeviceStatus s;
+                    if (dev.Open(*c) && ReadModel(dev, m, s)) { AddOnce(ctx, seen, s); break; }
+                }
+                break;
+            }
         }
     }
+    // Claim the shared product only after every physical receiver has been attempted.
+    if (queried) ctx.Claim(0x0B05, 0x1ACE);
 }
 
 // ROG Azoth 96 HE (0B05:1C10) on the SpeedNova 8K receiver (0B05:1AD0). The receiver's own pid is

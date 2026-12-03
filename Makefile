@@ -68,6 +68,8 @@ test: test-update-core test-update-win test-update-signature
 	./build/aula_mouse_driver_test.exe
 	$(CXX) $(CXXFLAGS) tests/darkrim_driver_test.cpp src/drivers/darkrim.cpp -o build/darkrim_driver_test.exe
 	./build/darkrim_driver_test.exe
+	$(CXX) $(CXXFLAGS) tests/rog_omni_driver_test.cpp src/drivers/rog.cpp -o build/rog_omni_driver_test.exe
+	./build/rog_omni_driver_test.exe
 	$(CXX) $(CXXFLAGS) tests/nuphy_driver_test.cpp src/drivers/nuphy.cpp -o build/nuphy_driver_test.exe
 	./build/nuphy_driver_test.exe
 	$(CXX) $(CXXFLAGS) tests/nuphy_protocol_test.cpp -o build/nuphy_protocol_test.exe
