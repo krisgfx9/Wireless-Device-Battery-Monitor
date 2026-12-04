@@ -7,6 +7,8 @@
 //    state 2 = full, 3 = charging (percent frozen). From github.com/AeonArcHQ/omarchy-delux-m900.
 //    The Attack Shark V6 (model 24) sends 41 instead of 40 in byte 2 ("03 24 41 01 64" on battery at
 //    100%, read from a 1D57:FA60 receiver), so both values are accepted.
+//    The "2.4G 8K HS Receiver" variant of FA65 sends the same frames on FF00:0001 instead of 000A
+//    ("03 08 40 01 41" = 65% on battery, read from an Attack Shark X8 Pro, model 08).
 //    The collection is push-only (no output or feature report), so it is opened read-only, as BatteryTray
 //    and attackshark-battery-windows do: a read/write open fails while a vendor app holds it without
 //    sharing write access. `--dump` also prints the raw frames it sends, to add models such as the
@@ -140,6 +142,7 @@ const XentaModel kXentaModels[] = {
     { 0x4E, L"Attack Shark X3 Max", false },
     { 0xE5, L"Attack Shark V3 Pro", false },
     { 0x24, L"Attack Shark V6", false },
+    { 0x08, L"Attack Shark X8 Pro", false },
     { 0x10, L"Attack Shark X6 / R1", true },  // level reported in tens (0-10)
 };
 
@@ -156,12 +159,16 @@ struct XentaListener {
 };
 std::map<std::wstring, XentaListener> g_xenta;  // by collection path
 
+bool IsXentaStatus(const HidColl& c) {
+    return xenta_protocol::IsStatusCollection(c.pid, c.page(), c.usage(), c.inLen(), c.outLen());
+}
+
 void PollXenta(PollContext& ctx) {
     const USHORT pids[] = { 0xFA60, 0xFA61, 0xFA65, 0xFA55, 0x2155 };
     std::set<std::wstring> present;
     for (USHORT pid : pids) {
         if (ctx.IsClaimed(0x1D57, pid)) continue;
-        for (const HidColl* c : ctx.Find(0x1D57, pid, [](const HidColl& c) { return c.page() == 0x000A && c.inLen() >= 5; })) {
+        for (const HidColl* c : ctx.Find(0x1D57, pid, IsXentaStatus)) {
             present.insert(c->path);
             XentaListener& l = g_xenta[c->path];
             bool fresh = !l.dev;
@@ -637,7 +644,7 @@ void PollDeluxM800(PollContext& ctx) {
 std::wstring DumpXentaFrames() {
     std::wstring out;
     for (const HidColl& c : EnumHid()) {
-        if (c.vid != 0x1D57 || c.page() != 0x000A || c.inLen() < 5) continue;
+        if (c.vid != 0x1D57 || !IsXentaStatus(c)) continue;
         wchar_t head[64];
         swprintf(head, 64, L"\nXenta %04X:%04X status frames (6 s):\n", c.vid, c.pid);
         out += head;
