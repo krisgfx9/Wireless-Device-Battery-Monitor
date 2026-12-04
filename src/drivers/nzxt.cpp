@@ -16,7 +16,7 @@ bool ReadTelemetry(const HidColl& c, int& percent, int& mv, bool& charging) {
     HidDev d;
     if (!d.Open(c)) return false;
     d.Flush();
-    std::vector<BYTE> req(65, 0);  // report id 0, then the 64-byte packet
+    std::vector<BYTE> req(64, 0);  // report id 0, then the 64-byte packet
     req[1] = 0x4E;
     req[2] = 0x02;
     req[3] = 0x81;
