@@ -1427,6 +1427,11 @@ void MoveEntry(const std::wstring& key, int dir) {
     UpdateWidget();
 }
 
+void ShowHistory(const std::wstring& key) {
+    auto it = g_entries.find(key);
+    if (it != g_entries.end()) battery_history::Show(g_hwnd, key, DisplayName(it->second));
+}
+
 void ShowMenu() {
     ApplyMenuTheme(g_lightTaskbar);
     MenuIcons icons(g_lightTaskbar);  // freed after the menu closes
@@ -1813,12 +1818,7 @@ void ShowMenu() {
                         dashboard::Show(g_hwnd);
                         dashboard::SelectDevice(key);
                         break;
-                    case DEV_HISTORY: {
-                        auto it = g_entries.find(key);
-                        if (it != g_entries.end())
-                            battery_history::Show(g_hwnd, key, DisplayName(it->second));
-                        break;
-                    }
+                    case DEV_HISTORY: ShowHistory(key); break;
                     default: {
                         UINT slot = (cmd - ID_DEVICE_FIRST) % DEV_STRIDE;
                         if (slot >= DEV_ALERT_FIRST && slot < DEV_ALERT_FIRST + alerts::kThresholdCount)
@@ -2040,13 +2040,23 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_TRAY:
             switch (LOWORD(lp)) {
                 case WM_CONTEXTMENU:
-                case NIN_SELECT:
                 case NIN_KEYSELECT: ShowMenu(); break;
+                case NIN_SELECT: {  // left click: that device's history (HIWORD(lp) = low 16 bits of its uid)
+                    std::vector<std::wstring> hits;
+                    for (const auto& [key, e] : g_entries)
+                        if (e.added && LOWORD(e.uid) == HIWORD(lp)) hits.push_back(key);
+                    if (hits.size() == 1) ShowHistory(hits[0]);
+                    else ShowMenu();
+                    break;
+                }
             }
             return 0;
-        case WM_WIDGET_CLICK:
-            ShowMenu();
+        case WM_WIDGET_CLICK: {  // left click on a device: its history
+            std::vector<TrayEntry*> shown = OrderedEntries(true);
+            if (wp && wp <= shown.size()) ShowHistory(shown[wp - 1]->st.key);
+            else ShowMenu();
             return 0;
+        }
         case WM_ENDSESSION:  // sign-out / shutdown / installer restart manager
             if (wp) DestroyWindow(h);
             return 0;

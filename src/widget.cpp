@@ -1884,7 +1884,10 @@ LRESULT CALLBACK WidgetProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             g_pressed = false;
             if (dragged) Drop(h);  // a drag is not a click
             if (msg == WM_LBUTTONUP && GetCapture() == h) ReleaseCapture();
-            if (!dragged) PostMessageW(g_notify, g_clickMsg, 0, 0);
+            if (!dragged) {
+                int k = msg == WM_LBUTTONUP ? ItemAt(h, { (short)LOWORD(lp), (short)HIWORD(lp) }) : -1;
+                PostMessageW(g_notify, g_clickMsg, k >= 0 ? k + 1 : 0, 0);
+            }
             return 0;
         }
         case WM_MOUSEACTIVATE:
