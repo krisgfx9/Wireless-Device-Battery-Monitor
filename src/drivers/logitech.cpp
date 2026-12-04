@@ -15,8 +15,14 @@
 #include <algorithm>
 #include <cwctype>
 #include <optional>
+#include <set>
 
 namespace {
+
+// Products that HID++ has reported a battery for in this session. They stay claimed when a later
+// read fails (a sleepy Bluetooth keyboard can miss one), so PollBluetooth does not list the same
+// device a second time under its Windows container id; the HID++ entry's grace period covers the gap.
+std::set<USHORT> g_hidppSeen;
 
 constexpr BYTE kSwId = 0x0D;  // our software id; replies to other apps (G HUB, Options+) carry theirs
 
@@ -306,7 +312,8 @@ bool PollLogitechDevice(PollContext& ctx, USHORT pid, const std::vector<const Hi
                 s.key = L"logi:unit:" + unit;
                 // Unplugging the cable hands a receiver device back to its receiver; keep the
                 // entry for a minute so it does not blink out while the link comes back.
-                if (idx == 0xFF) s.graceSec = 60;
+                // Over Bluetooth a sleeping device misses reads for minutes, like on a receiver.
+                if (idx == 0xFF) s.graceSec = bluetooth ? 1800 : 60;
             }
             if (found && s.kind == DeviceKind::Other && longs.size() && longs[0]->page() == 0xFF43) s.kind = DeviceKind::Headset;
         } else if (r == 0 && err == 0x01) {  // "invalid sub id": a HID++ 1.0 device
@@ -355,6 +362,7 @@ void PollLogitech(PollContext& ctx) {
             std::wstring suffix = g ? L"#" + std::to_wstring(g + 1) : L"";
             if (PollLogitechDevice(ctx, pid, shorts, longs, suffix)) any = true;
         }
-        if (any) ctx.Claim(vid, pid);
+        if (any) g_hidppSeen.insert(pid);
+        if (any || g_hidppSeen.count(pid)) ctx.Claim(vid, pid);
     }
 }
