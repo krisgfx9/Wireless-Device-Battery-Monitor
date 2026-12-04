@@ -34,4 +34,6 @@ void Show(HWND owner, const std::wstring& key, const std::wstring& displayName);
 const Store& GetStore();
 // The viewer's "Estimated time to empty" as text ("~2 d 5 h"), or empty when there is none.
 std::wstring TimeToEmpty(const std::wstring& key);
+// Deletes every device's history. False, with nothing changed, if the file could not be saved.
+bool ClearAll();
 } // namespace battery_history

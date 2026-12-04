@@ -32,7 +32,7 @@ const char* kAppId = "com.github.krisgfx9.WirelessBattery";
 const char* kSniPath = "/org/kde/StatusNotifierItem";
 const char* kMenuPath = "/Menu";
 constexpr int kPollSeconds = 60;
-constexpr int kLowBattery = 15;
+constexpr int kLowBattery = 20;
 constexpr int kIconSize = 64;
 
 struct MenuNode {

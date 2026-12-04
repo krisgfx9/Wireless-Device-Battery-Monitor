@@ -72,6 +72,16 @@ bool Rewrite() {
     return true;
 }
 
+// Applies `change` to the store and saves it; undone if the file could not be saved.
+template <class Change>
+bool ChangeAndSave(Change change) {
+    Store before = g_store;
+    change(g_store);
+    if (Rewrite()) return true;
+    g_store = std::move(before);
+    return false;
+}
+
 void Append(const Sample& s) {
     if (g_file.empty()) return;
     const std::string line = Encode(s);
@@ -506,13 +516,9 @@ LRESULT CALLBACK ViewProc(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
                 case kClear:
                     if (!g_demo && MessageBoxW(w, T(L"Clear battery history for this device?"),
                                                T(L"Battery history"), MB_YESNO | MB_ICONQUESTION) == IDYES) {
-                        Store before = g_store;
-                        g_store.Clear(g_key);
-                        if (!Rewrite()) {
-                            g_store = std::move(before);
+                        if (!ChangeAndSave([](Store& s) { s.Clear(g_key); }))
                             MessageBoxW(w, T(L"Could not save history changes."),
                                         T(L"Battery history"), MB_OK | MB_ICONWARNING);
-                        }
                     }
                     break;
                 default: return 0;
@@ -654,4 +660,11 @@ void Show(HWND owner, const std::wstring& key, const std::wstring& displayName) 
     (void)owner; // viewer is independent of the hidden tray message window
 }
 const Store& GetStore() { return g_store; }
+
+bool ClearAll() {
+    if (g_demo) return true;
+    if (!ChangeAndSave([](Store& s) { s.samples.clear(); })) return false;
+    if (g_view) InvalidateRect(g_view, nullptr, TRUE);
+    return true;
+}
 } // namespace battery_history

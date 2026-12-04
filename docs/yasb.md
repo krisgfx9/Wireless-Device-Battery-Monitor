@@ -116,7 +116,7 @@ any faster.
 | `kind` | `headset`, `mouse`, `keyboard`, `gamepad`, `phone` or `other`. |
 | `percent` | The percentage the app would show: the live value, or the last known value while the device sleeps, or `-1` when nothing is known. |
 | `live` | `true` when `percent` came from this poll, `false` when it is the last known value. |
-| `low` | `true` below 15% and not charging. |
+| `low` | `true` at 20% or below and not charging. |
 | `levelText` | Coarse level from devices that only report `Low`/`Full`/...; `percent` may be `-1`. |
 | `detail` | Extra breakdown such as `L 80%, R 75%, case 40%`. |
 | `millivolts` | Battery voltage when the device reports it, `0` otherwise. |

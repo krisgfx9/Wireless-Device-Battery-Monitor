@@ -61,7 +61,7 @@ constexpr GUID kConsoleDisplayStateGuid = {
 // "Check battery every" choices in seconds; 60 is the default. A poll resets an awake device's sleep timer,
 // so a device only sleeps if its timer is shorter than the interval.
 constexpr DWORD POLL_SECONDS[] = { 30, 60, 120, 300, 600, 900, 1800, 3600 };
-constexpr int LOW_BATTERY = 15;
+constexpr int LOW_BATTERY = 20;
 constexpr UINT PLACEHOLDER_ID = 1;
 constexpr UINT ALERT_ICON_ID = 2;
 
@@ -69,10 +69,12 @@ enum MenuId : UINT {
     ID_REFRESH = 100, ID_AUTOSTART, ID_HIDE_LAST_KNOWN, ID_WIDGET_BACKGROUND, ID_EXIT, ID_MODE_WIDGET, ID_MODE_TRAY, ID_SUPPORT, ID_REPORT,
     ID_BRAND_COLORS, ID_STACKED, ID_SHOW_DISCONNECTED, ID_RECORD_HISTORY, ID_DIM_SLEEPING,
     ID_TRAY_WHEN_EMPTY, ID_MAKE_ROOM, ID_FAR_LEFT, ID_PERCENT_SIGN, ID_RING_STYLE, ID_BEFORE_APPS, ID_CONNECTION_ICONS, ID_KEEP_MOUSE_LAST_KNOWN, ID_SHORT_RUNTIME_ALERT, ID_HOVER_CARD, ID_HOVER_CHART, ID_TRAY_DEVICE_ICONS, ID_ANIMATE_CHARGING, ID_TRACK_SINCE, ID_TRACK_AWAKE, ID_TRACK_EMPTY, ID_RUNTIME_WIDGET, ID_MODE_MYFINDER, ID_CHARGED_ALERT, ID_TIERED_ALERTS, ID_DASHBOARD,
+    ID_CLEAR_ALL_HISTORY, ID_RESET_ALERT_OVERRIDES,  // under "Check battery every"
     ID_PLACE_AUTO, ID_PLACE_TOP, ID_PLACE_TRAY, ID_PLACE_BOTTOM,  // "Position on a vertical taskbar"
     ID_POSITION_FIRST = 700,  // "Position on the taskbar": ID_POSITION_FIRST + 0..5, then the custom value
     ID_POLL_FIRST = 500,  // "Check battery every": ID_POLL_FIRST + 0..7
     ID_LIMIT_OFF = 600, ID_LIMIT_FIRST,  // "Notify when charged to": off, then alerts::kChargeLimits
+    ID_DEFAULT_ALERT_OFF = 800, ID_DEFAULT_ALERT_FIRST,  // "Default battery alert": off, then alerts::kThresholds
     ID_UPDATE = 200, ID_AUTO_UPDATE,
     ID_LANG_AUTO = 400, ID_LANG_ADD, ID_LANG_FIRST,  // "Language": ID_LANG_FIRST + 0..63
     ID_MONITOR_ALL = 300, ID_MONITOR_MAIN, ID_MONITOR_FIRST,  // "Show the widget on": ID_MONITOR_FIRST + 0..31
@@ -112,6 +114,7 @@ bool g_showDisconnectedDevices = false;  // opt-in, explicit driver-reported off
 bool g_dimSleeping = true;  // dim a sleeping device's last known value (menu option, on by default)
 bool g_recordHistory = true;  // save readings for "Battery history..." (menu option, on by default)
 int g_chargeLimit = 0;        // "Notify when charged to" 80/85/90%, 0 = off (the default)
+int g_defaultThreshold = alerts::kDefaultThreshold;  // "Default battery alert", kDisabled = off
 bool g_chargedAlert = true;   // "fully charged" notification (PR #3946, menu option)
 bool g_tieredAlerts = true;   // extra low-battery warnings at 10% and 5% (PR #3946, menu option)
 bool g_shortRuntimeAlert = true;  // "charge today" notification when the time-to-empty is under 12 h (menu option)
@@ -422,7 +425,7 @@ void SaveBoolSetting(const wchar_t* name, bool on) {
 }
 
 // A REG_MULTI_SZ with one "device-key<TAB>threshold" entry per override.
-// Threshold -1 disables alerts; a missing key uses the default 15%.
+// Threshold -1 disables alerts; a missing key uses the default 20%.
 std::map<std::wstring, int> g_alertOverrides;
 
 void LoadAlertThresholds() {
@@ -1076,7 +1079,7 @@ void OnResults(std::vector<DeviceStatus>& results) {
         // Alert latches are kept by stable device key even if the driver briefly stops reporting it.
         alerts::LowLatch& latch = g_alertLatches[s.key];
         alerts::LowAlert low = IsHidden(s.key) ? alerts::LowAlert::None
-                             : alerts::EvaluateLow(s, alerts::EffectiveThreshold(g_alertOverrides, s.key), latch, g_tieredAlerts);
+                             : alerts::EvaluateLow(s, alerts::EffectiveThreshold(g_alertOverrides, s.key, g_defaultThreshold), latch, g_tieredAlerts);
         e.lowWarned = latch.low;
         bool notify = low != alerts::LowAlert::None;
         if (g_alertLatches.size() > 256) g_alertLatches.erase(g_alertLatches.begin());
@@ -1089,7 +1092,7 @@ void OnResults(std::vector<DeviceStatus>& results) {
         bool shortRuntime = false;
         std::wstring left;
         if (g_shortRuntimeAlert && !notify && !IsHidden(s.key) && s.connected && !s.asleep && s.percent >= 0) {
-            int threshold = alerts::EffectiveThreshold(g_alertOverrides, s.key);
+            int threshold = alerts::EffectiveThreshold(g_alertOverrides, s.key, g_defaultThreshold);
             double hours = s.charging ? -1 : battery_history::HoursRemaining(s.key);
             if (threshold != alerts::kDisabled &&
                 charge::ShouldWarnShortRuntime(hours, s.charging, s.percent, threshold, e.shortWarned)) {
@@ -1330,6 +1333,58 @@ void SetChargeLimit(int limit) {
     for (auto& [k, e] : g_entries) e.limitWarned = false;
 }
 
+// DefaultAlertThreshold: -1 = off; missing or invalid = 20%.
+int LoadDefaultThreshold() {
+    DWORD v = 0, sz = sizeof(v);
+    if (RegGetValueW(HKEY_CURRENT_USER, kSettingsKey, L"DefaultAlertThreshold", RRF_RT_REG_DWORD, nullptr, &v, &sz) != ERROR_SUCCESS)
+        return alerts::kDefaultThreshold;
+    return alerts::ValidOverride((int)v) ? (int)v : alerts::kDefaultThreshold;
+}
+
+// After a device's level changes: its low-battery alert may show again. The caller asks for a fresh
+// reading, so the new level is never judged on stale data.
+void RearmLowAlert(const std::wstring& key) {
+    g_alertLatches.erase(key);
+    auto it = g_entries.find(key);
+    if (it != g_entries.end()) it->second.lowWarned = false;
+}
+
+void SetDefaultThreshold(int threshold) {
+    if (!alerts::ValidOverride(threshold) || threshold == g_defaultThreshold) return;
+    g_defaultThreshold = threshold;
+    DWORD v = (DWORD)threshold;
+    if (threshold == alerts::kDefaultThreshold) RegDeleteKeyValueW(HKEY_CURRENT_USER, kSettingsKey, L"DefaultAlertThreshold");
+    else RegSetKeyValueW(HKEY_CURRENT_USER, kSettingsKey, L"DefaultAlertThreshold", REG_DWORD, &v, sizeof(v));
+    for (auto& [k, e] : g_entries)
+        if (alerts::OverrideFor(g_alertOverrides, k) == alerts::kUseDefault) RearmLowAlert(k);
+    SetEvent(g_refreshEvt);
+}
+
+// "Use this level for all devices": drops the per-device levels.
+void ResetAlertOverrides() {
+    std::map<std::wstring, int> dropped;
+    dropped.swap(g_alertOverrides);
+    SaveAlertThresholds();
+    for (auto& [k, threshold] : dropped) RearmLowAlert(k);
+    SetEvent(g_refreshEvt);
+}
+
+void ClearAllHistory() {
+    if (MessageBoxW(g_hwnd, T(L"Clear the battery history of every device? This cannot be undone."), T(L"Battery history"),
+                    MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES)
+        return;
+    if (!battery_history::ClearAll()) {
+        MessageBoxW(g_hwnd, T(L"Could not save history changes."), T(L"Battery history"), MB_OK | MB_ICONWARNING);
+        return;
+    }
+    if (dashboard::IsOpen()) {
+        std::vector<DeviceStatus> live;
+        for (auto& [k, e] : g_entries) live.push_back(e.st);
+        dashboard::UpdateDevices(live, battery_history::GetStore());
+    }
+    UpdateWidget();  // time-to-empty and the card's chart
+}
+
 int LoadChargeLimit() {
     DWORD v = 0, sz = sizeof(v);
     RegGetValueW(HKEY_CURRENT_USER, kSettingsKey, L"ChargeLimitAlert", RRF_RT_REG_DWORD, nullptr, &v, &sz);
@@ -1404,9 +1459,7 @@ void SetAlertOverride(const std::wstring& key, int threshold) {
     else if (alerts::ValidOverride(threshold)) g_alertOverrides[key] = threshold;
     else return;
     SaveAlertThresholds();
-    g_alertLatches.erase(key);
-    auto it = g_entries.find(key);
-    if (it != g_entries.end()) it->second.lowWarned = false;
+    RearmLowAlert(key);
     SetEvent(g_refreshEvt);  // reconsider with a fresh reading; never alert from stale data
 }
 
@@ -1459,8 +1512,12 @@ void ShowMenu() {
                     base + DEV_RESET_NAME, T(L"Reset to original name"));
         HMENU alertMenu = CreatePopupMenu();
         int selectedThreshold = alerts::OverrideFor(g_alertOverrides, k);
+        const std::wstring useDefault =
+            g_defaultThreshold == alerts::kDisabled
+                ? std::wstring(T(L"Use default (off)"))
+                : TF(L"Use default ({percent}%)", { { L"percent", std::to_wstring(g_defaultThreshold) } });
         AppendMenuW(alertMenu, MF_STRING | (selectedThreshold == alerts::kUseDefault ? MF_CHECKED : 0),
-                    base + DEV_ALERT_DEFAULT, T(L"Use default (15%)"));
+                    base + DEV_ALERT_DEFAULT, useDefault.c_str());
         AppendMenuW(alertMenu, MF_STRING | (selectedThreshold == alerts::kDisabled ? MF_CHECKED : 0),
                     base + DEV_ALERT_OFF, T(L"Disable notifications"));
         AppendMenuW(alertMenu, MF_SEPARATOR, 0, nullptr);
@@ -1663,6 +1720,27 @@ void ShowMenu() {
         AppendMenuW(m, MF_POPUP, (UINT_PTR)sub, T(L"Check battery every"));
         icons.SetLast(m, 0xE916);  // Stopwatch
     }
+    // Settings for all devices.
+    {
+        HMENU sub = CreatePopupMenu();
+        AppendMenuW(sub, MF_STRING, ID_DEFAULT_ALERT_OFF, T(L"Off"));
+        AppendMenuW(sub, MF_SEPARATOR, 0, nullptr);
+        UINT checked = ID_DEFAULT_ALERT_OFF;
+        for (UINT i = 0; i < (UINT)alerts::kThresholdCount; i++) {
+            AppendMenuW(sub, MF_STRING, ID_DEFAULT_ALERT_FIRST + i, (std::to_wstring(alerts::kThresholds[i]) + L"%").c_str());
+            if (g_defaultThreshold == alerts::kThresholds[i]) checked = ID_DEFAULT_ALERT_FIRST + i;
+        }
+        CheckMenuRadioItem(sub, ID_DEFAULT_ALERT_OFF, ID_DEFAULT_ALERT_FIRST + alerts::kThresholdCount - 1, checked,
+                           MF_BYCOMMAND);
+        AppendMenuW(sub, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(sub, MF_STRING | (g_alertOverrides.empty() ? MF_GRAYED : 0), ID_RESET_ALERT_OVERRIDES,
+                    T(L"Use this level for all devices"));
+        AppendMenuW(m, MF_POPUP, (UINT_PTR)sub, T(L"Default battery alert"));
+        icons.SetLast(m, 0xEA8F);  // Ringer
+    }
+    AppendMenuW(m, MF_STRING | (battery_history::GetStore().samples.empty() ? MF_GRAYED : 0), ID_CLEAR_ALL_HISTORY,
+                T(L"Clear all battery history"));
+    icons.SetLast(m, 0xE74D);  // Delete
     AppendMenuW(m, MF_STRING, ID_DASHBOARD, T(L"Device dashboard..."));
     AppendMenuW(m, MF_STRING, ID_REFRESH, T(L"Refresh now"));
     AppendMenuW(m, MF_STRING | (AutostartEnabled() ? MF_CHECKED : 0), ID_AUTOSTART, T(L"Start with Windows"));
@@ -1710,6 +1788,9 @@ void ShowMenu() {
         case ID_DIM_SLEEPING: SetDimSleeping(!g_dimSleeping); break;
         case ID_RECORD_HISTORY: g_recordHistory = !g_recordHistory; SaveRecordHistory(g_recordHistory); UpdateWidget(); break;
         case ID_LIMIT_OFF: SetChargeLimit(0); break;
+        case ID_DEFAULT_ALERT_OFF: SetDefaultThreshold(alerts::kDisabled); break;
+        case ID_RESET_ALERT_OVERRIDES: ResetAlertOverrides(); break;
+        case ID_CLEAR_ALL_HISTORY: ClearAllHistory(); break;
         case ID_DASHBOARD:
             dashboard::Show(g_hwnd);
             {
@@ -1793,6 +1874,8 @@ void ShowMenu() {
             }
             if (cmd >= ID_LIMIT_FIRST && cmd < ID_LIMIT_FIRST + (UINT)alerts::kChargeLimitCount) {
                 SetChargeLimit(alerts::kChargeLimits[cmd - ID_LIMIT_FIRST]);
+            } else if (cmd >= ID_DEFAULT_ALERT_FIRST && cmd < ID_DEFAULT_ALERT_FIRST + (UINT)alerts::kThresholdCount) {
+                SetDefaultThreshold(alerts::kThresholds[cmd - ID_DEFAULT_ALERT_FIRST]);
             } else if (cmd >= ID_POLL_FIRST && cmd < ID_POLL_FIRST + ARRAYSIZE(POLL_SECONDS)) {
                 SetPollSeconds(POLL_SECONDS[cmd - ID_POLL_FIRST]);
             } else if (cmd >= ID_LANG_FIRST && cmd < ID_LANG_FIRST + languages.size()) {
@@ -2416,6 +2499,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdLine, int) {
     g_dimSleeping = LoadDimSleeping();
     g_recordHistory = LoadRecordHistory();
     g_chargeLimit = LoadChargeLimit();
+    g_defaultThreshold = LoadDefaultThreshold();
     g_shortRuntimeAlert = LoadBoolSetting(L"ShortRuntimeAlert", true);
     g_chargedAlert = LoadBoolSetting(L"ChargedAlert", true);
     g_tieredAlerts = LoadBoolSetting(L"TieredAlerts", true);
