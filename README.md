@@ -35,8 +35,8 @@ Battery levels of your wireless mouse, headset, keyboard and controller, right o
 - **Two devices of one kind:** with two mice (or two controllers...) both would get the same icon, so each one gets a tiny caption of up to 3 letters in the corner of its icon, taken from its name (`MX`, `PRO`), or a number when the names do not tell them apart. A device that is alone in its kind shows no caption.
 - **Theme:** it follows light/dark mode and DPI scaling.
 - **Transparent taskbar themes** (e.g. Windhawk's Taskbar Styler): turn on *Background behind taskbar text* in the menu to keep the text readable over the wallpaper.
-- **Several monitors:** the widget shows on every monitor's taskbar, next to its clock, so it stays visible while a game runs fullscreen. *Show the widget on* in the menu picks *All monitors*, *Main monitor only*, or one display (e.g. only *Display 3*).
-- **More display options:** *Icons above percentages* stacks each icon over its level to save width; *Brand colors* shows known brands in their color (Razer green, HyperX red, ...) with a small level bar; two devices of the same kind get a tiny caption so they can be told apart; left and right taskbars get a column of devices.
+- **Several monitors:** the widget shows on every monitor's taskbar, next to its clock, so it stays visible while a game runs fullscreen. *Position on the taskbar → Show the widget on* in *Display settings* picks *All monitors*, *Main monitor only*, or one display (e.g. only *Display 3*).
+- **More display options:** *Battery style* in *Display settings* picks *Icon*, *Icon (compact, percentage)* (each icon over its level, to save width), *Icon (compact, bar)* (each icon over its level bar only, no number), *Ring* (the device icon inside a ring that fills with the charge), *Tray (device icon)* or *Tray (battery percentage)* (tray icons, below); every level has a thin bar under it (blue while charging, red when low); *Brand colors* shows known brands in their color (Razer green, HyperX red, ...); two devices of the same kind get a tiny caption so they can be told apart; left and right taskbars get a column of devices.
 - **Languages:** English, العربية, Deutsch, Español, فارسی, Français, עברית, 日本語, 한국어, Magyar, Polski, Português (Brasil), Русский, Svenska, Tiếng Việt, ภาษาไทย, Türkçe, Українська, 简体中文 and 繁體中文. The app follows the Windows display language; *Language* in the menu picks another one. See [Translations](#translations) to add or improve a language.
 - **Brand colors:** devices of 15 known brands get their maker's color, with a soft glow and a thin level bar under the
   percentage: Razer green, Logitech blue, SteelSeries orange, Corsair yellow, HyperX / ROG / ZOWIE red, PlayStation,
@@ -44,9 +44,9 @@ Battery levels of your wireless mouse, headset, keyboard and controller, right o
   comes from the driver that found the device, then the vendor ID, then the name; colors and rules are in
   `src/brands.cpp`. Turn it off with *Brand colors* in the menu.
 
-**Tray icons:** one icon per device with the number drawn in it, plus a "Low battery" notification at 15%. The app switches to this automatically when the taskbar is vertical or can't be found.
+**Tray icons** (*Battery style → Tray (battery percentage)*): one icon per device with the number drawn in it (or, with *Tray (device icon)*, the device's symbol over a level bar), plus a "Low battery" notification at 15%. The app switches to this automatically when the taskbar is vertical or can't be found.
 
-**MyDockFinder (experimental):** while MyDockFinder is running, *Display settings* offers *Show on MyDockFinder*. The strip then sits left of MyFinder's system indicators on its bar and picks light or dark glyphs to match. It finds the indicators by having MyFinder draw its own bar in memory (no screen capture), so unusual themes or future MyDockFinder versions may throw the alignment off.
+**MyDockFinder (experimental):** while MyDockFinder is running, *Display settings → Battery style* offers *Show on MyDockFinder*. The strip then sits left of MyFinder's system indicators on its bar and picks light or dark glyphs to match. It finds the indicators by having MyFinder draw its own bar in memory (no screen capture), so unusual themes or future MyDockFinder versions may throw the alignment off.
 
 **Moving the strip:** drag it along the taskbar to the left of its usual spot; it stays there. *Position on the taskbar* in the menu sets the same distance.
 
@@ -81,7 +81,7 @@ show a temporary notification icon for up to one minute after an alert.
 Widget colours and the low-battery highlight still use the project's
 original global 15% threshold, independently of the notification setting.
 
-Two more warnings follow the first one during the same discharge: **10%** (when the threshold is above 10%) and **5%**. Turn them off with **Warn again at 10% and 5%** in the menu. **Notify when fully charged** says once per charge when a charging device is seen reaching full; a device that is already full when the app starts says nothing.
+Two more warnings follow the first one during the same discharge: **10%** (when the threshold is above 10%) and **5%**. Turn them off with **Warn again at 10% and 5%** under **Warn when...** in the menu, which holds every notification setting. **Notify when fully charged** says once per charge when a charging device is seen reaching full; a device that is already full when the app starts says nothing.
 
 ## Battery history & insights
 

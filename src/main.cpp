@@ -66,10 +66,11 @@ constexpr UINT PLACEHOLDER_ID = 1;
 constexpr UINT ALERT_ICON_ID = 2;
 
 enum MenuId : UINT {
-    ID_REFRESH = 100, ID_AUTOSTART, ID_HIDE_LAST_KNOWN, ID_WIDGET_BACKGROUND, ID_EXIT, ID_MODE_WIDGET, ID_MODE_TRAY, ID_SUPPORT, ID_REPORT,
-    ID_BRAND_COLORS, ID_STACKED, ID_SHOW_DISCONNECTED, ID_RECORD_HISTORY, ID_DIM_SLEEPING,
-    ID_TRAY_WHEN_EMPTY, ID_MAKE_ROOM, ID_FAR_LEFT, ID_PERCENT_SIGN, ID_RING_STYLE, ID_BEFORE_APPS, ID_CONNECTION_ICONS, ID_KEEP_MOUSE_LAST_KNOWN, ID_SHORT_RUNTIME_ALERT, ID_HOVER_CARD, ID_HOVER_CHART, ID_TRAY_DEVICE_ICONS, ID_ANIMATE_CHARGING, ID_TRACK_SINCE, ID_TRACK_AWAKE, ID_TRACK_EMPTY, ID_RUNTIME_WIDGET, ID_MODE_MYFINDER, ID_CHARGED_ALERT, ID_TIERED_ALERTS, ID_DASHBOARD,
+    ID_REFRESH = 100, ID_AUTOSTART, ID_HIDE_LAST_KNOWN, ID_WIDGET_BACKGROUND, ID_EXIT, ID_SUPPORT, ID_REPORT,
+    ID_BRAND_COLORS, ID_SHOW_DISCONNECTED, ID_RECORD_HISTORY, ID_DIM_SLEEPING,
+    ID_TRAY_WHEN_EMPTY, ID_MAKE_ROOM, ID_FAR_LEFT, ID_PERCENT_SIGN, ID_BEFORE_APPS, ID_CONNECTION_ICONS, ID_KEEP_MOUSE_LAST_KNOWN, ID_SHORT_RUNTIME_ALERT, ID_HOVER_CHART, ID_ANIMATE_CHARGING, ID_TRACK_SINCE, ID_TRACK_AWAKE, ID_TRACK_EMPTY, ID_RUNTIME_WIDGET, ID_MODE_MYFINDER, ID_CHARGED_ALERT, ID_TIERED_ALERTS, ID_DASHBOARD,
     ID_PLACE_AUTO, ID_PLACE_TOP, ID_PLACE_TRAY, ID_PLACE_BOTTOM,  // "Position on a vertical taskbar"
+    ID_STYLE_ICON, ID_STYLE_COMPACT_PERCENT, ID_STYLE_COMPACT_BAR, ID_STYLE_RING, ID_STYLE_TRAY_ICON, ID_STYLE_TRAY_PERCENT,  // "Battery style"
     ID_POSITION_FIRST = 700,  // "Position on the taskbar": ID_POSITION_FIRST + 0..5, then the custom value
     ID_POLL_FIRST = 500,  // "Check battery every": ID_POLL_FIRST + 0..7
     ID_LIMIT_OFF = 600, ID_LIMIT_FIRST,  // "Notify when charged to": off, then alerts::kChargeLimits
@@ -115,16 +116,14 @@ int g_chargeLimit = 0;        // "Notify when charged to" 80/85/90%, 0 = off (th
 bool g_chargedAlert = true;   // "fully charged" notification (PR #3946, menu option)
 bool g_tieredAlerts = true;   // extra low-battery warnings at 10% and 5% (PR #3946, menu option)
 bool g_shortRuntimeAlert = true;  // "charge today" notification when the time-to-empty is under 12 h (menu option)
-bool g_hoverCard = true;       // card when the mouse rests on a device (off: plain tooltip)
-bool g_hoverChart = true;      // 24-hour chart in that card
+bool g_hoverChart = true;      // 24-hour chart in the card shown when the mouse rests on a device
 bool g_animateCharging = false;  // charging icons fill in a loop on the taskbar (menu option, PR #2463)
-bool g_trayDeviceIcons = false;  // tray mode: device symbol + level bar instead of the number (PR #1632)
+bool g_trayDeviceIcons = false;  // tray icons show the device symbol + level bar instead of the number (PR #1632)
 bool g_runtimeWidget = false;  // optionally show estimated remaining hours instead of % in taskbar widget
 std::wstring g_widgetMonitor = L"all";  // which taskbars show the widget: "all", "main" or one monitor id
 bool g_widgetBackground = false;  // draw a plate behind the taskbar text (transparent taskbar themes)
-bool g_stacked = false;      // icon above the percentage (menu option)
 bool g_showPercentSign = true;  // include '%' in taskbar battery labels (menu option)
-bool g_ringStyle = false;  // device icon inside a battery ring (menu option, PR #110)
+widget::Style g_widgetStyle = widget::Style::Icon;  // "Battery style" on the taskbar; the fourth style, Tray, is !g_wantWidget
 bool g_connectionIcons = false;  // wireless mark for 2.4 GHz devices (menu option, PR #2277)
 bool g_makeRoom = true;      // step past other apps' taskbar widgets (menu option)
 // "Position on the taskbar": distance from the notification area in DPI-independent pixels. Stored as
@@ -506,12 +505,25 @@ void SetWidgetMonitor(const std::wstring& v) {
     SaveWidgetMonitor(v);
     widget::SetMonitorChoice(v);
 }
-bool LoadStacked() { return LoadBoolSetting(L"StackedLayout", false); }
-void SaveStacked(bool on) { SaveBoolSetting(L"StackedLayout", on); }
+// "Battery style" on the taskbar. It replaced two switches, "StackedLayout" and "RingStyle" (stacked won
+// when both were on), which are read once when the new value is not there yet.
+widget::Style LoadWidgetStyle() {
+    DWORD v = 0, sz = sizeof(v);
+    if (RegGetValueW(HKEY_CURRENT_USER, kSettingsKey, L"WidgetStyle", RRF_RT_REG_DWORD, nullptr, &v, &sz) == ERROR_SUCCESS)
+        return v == (DWORD)widget::Style::CompactPercent ? widget::Style::CompactPercent
+             : v == (DWORD)widget::Style::CompactBar     ? widget::Style::CompactBar
+             : v == (DWORD)widget::Style::Ring           ? widget::Style::Ring : widget::Style::Icon;
+    if (LoadBoolSetting(L"StackedLayout", false)) return widget::Style::CompactPercent;
+    return LoadBoolSetting(L"RingStyle", false) ? widget::Style::Ring : widget::Style::Icon;
+}
+void SaveWidgetStyle(widget::Style style) {
+    DWORD v = (DWORD)style;
+    RegSetKeyValueW(HKEY_CURRENT_USER, kSettingsKey, L"WidgetStyle", REG_DWORD, &v, sizeof(v));
+    RegDeleteKeyValueW(HKEY_CURRENT_USER, kSettingsKey, L"StackedLayout");
+    RegDeleteKeyValueW(HKEY_CURRENT_USER, kSettingsKey, L"RingStyle");
+}
 bool LoadShowPercentSign() { return LoadBoolSetting(L"ShowPercentSign", true); }
 void SaveShowPercentSign(bool on) { SaveBoolSetting(L"ShowPercentSign", on); }
-bool LoadRingStyle() { return LoadBoolSetting(L"RingStyle", false); }
-void SaveRingStyle(bool on) { SaveBoolSetting(L"RingStyle", on); }
 bool LoadConnectionIcons() { return LoadBoolSetting(L"ConnectionIcons", false); }
 void SaveConnectionIcons(bool on) { SaveBoolSetting(L"ConnectionIcons", on); }
 widget::VerticalPlace LoadVerticalPlace() {
@@ -684,13 +696,17 @@ Accent AccentFor(const DeviceStatus& s) { return g_brandColors ? BrandOf(s) : Ac
 HICON IconFor(int pct, bool charging, bool dim, Accent accent, wchar_t glyph = 0) {
     Rgb fg = Foreground();
     BrandColor bc = AccentColor(accent, g_lightTaskbar);
+    const bool branded = accent != Accent::None;
+    const Rgb brand{ bc.r, bc.g, bc.b };
+    // A branded device's digits (or symbol) carry the brand color and the bar shows the state: blue while
+    // charging, red when low, else the brand color (no orange band).
     Rgb bar = charging        ? Rgb{ 0, 170, 255 }
             : pct <= LOW_BATTERY ? Rgb{ 232, 32, 48 }
+            : branded         ? brand
             : pct <= 30       ? Rgb{ 255, 150, 0 }
-            : accent != Accent::None ? Rgb{ bc.r, bc.g, bc.b }
                               : Rgb{ 30, 190, 90 };
-    Rgb text = (!charging && pct >= 0 && pct <= LOW_BATTERY) ? Rgb{ 240, 50, 60 } : fg;
-    if (glyph) return RenderIcon(std::wstring(1, glyph), pct, fg, bar, dim, true);
+    Rgb text = branded ? brand : (!charging && pct >= 0 && pct <= LOW_BATTERY) ? Rgb{ 240, 50, 60 } : fg;
+    if (glyph) return RenderIcon(std::wstring(1, glyph), pct, branded ? brand : fg, bar, dim, true);
     std::wstring t = pct < 0 ? L"?" : std::to_wstring(pct);
     return RenderIcon(t, pct, text, bar, dim);
 }
@@ -984,7 +1000,7 @@ void UpdateWidget() {
             if (!it.hoursLeftText.empty()) it.info.push_back(std::wstring(T(L"Estimated time to empty")) + L": " + it.hoursLeftText);
         }
         if (!e->st.via.empty() && e->st.via != L"demo") it.info.push_back(T(e->st.via));
-        if (g_hoverCard && g_hoverChart && g_recordHistory)
+        if (g_hoverChart && g_recordHistory)
             for (const auto& pt : battery_history::Recent(e->st.key, 24)) it.trend.push_back({ pt.secondsAgo, pt.percent });
         items.push_back(it);
         if (!tip.empty()) tip += L"\n";
@@ -1269,22 +1285,16 @@ void SetConnectionIcons(bool on) {
     widget::SetConnectionIcons(on);
 }
 
-void SetRingStyle(bool on) {
-    g_ringStyle = on;
-    SaveRingStyle(on);
-    widget::SetRingStyle(on);
+void SetWidgetStyle(widget::Style style) {
+    g_widgetStyle = style;
+    SaveWidgetStyle(style);
+    widget::SetStyle(style);
 }
 
 void SetShowPercentSign(bool on) {
     g_showPercentSign = on;
     SaveShowPercentSign(on);
     widget::SetShowPercentSign(on);
-}
-
-void SetStacked(bool on) {
-    g_stacked = on;
-    SaveStacked(on);
-    widget::SetStacked(on);
 }
 
 void SetMakeRoom(bool on) {
@@ -1427,11 +1437,30 @@ void MoveEntry(const std::wstring& key, int dir) {
     UpdateWidget();
 }
 
-void ShowMenu() {
-    ApplyMenuTheme(g_lightTaskbar);
-    MenuIcons icons(g_lightTaskbar);  // freed after the menu closes
-    HMENU m = CreatePopupMenu();
+// Opens the device dashboard with the current readings, on `key`'s details when given.
+void OpenDashboard(const std::wstring& key) {
+    dashboard::Show(g_hwnd);
+    std::vector<DeviceStatus> live;
+    for (auto& [k, e] : g_entries) live.push_back(e.st);
+    dashboard::UpdateDevices(live, battery_history::GetStore());
+    if (!key.empty()) dashboard::SelectDevice(key);
+}
+
+// What a built menu's ids refer to, for running the command that was chosen.
+struct MenuContext {
     std::vector<std::wstring> keys;  // device index -> device key; menu id ID_DEVICE_FIRST + index * DEV_STRIDE + command
+    std::vector<i18n::Language> languages;          // ID_LANG_FIRST + index
+    std::vector<widget::MonitorOption> monitors;    // ID_MONITOR_FIRST + index
+    HBITMAP russianFlag = nullptr;                  // PR #1754
+    MenuContext() = default;
+    MenuContext(const MenuContext&) = delete;
+    MenuContext& operator=(const MenuContext&) = delete;
+    ~MenuContext() { if (russianFlag) DeleteObject(russianFlag); }
+};
+
+HMENU BuildMenu(MenuIcons& icons, MenuContext& ctx) {
+    HMENU m = CreatePopupMenu();
+    std::vector<std::wstring>& keys = ctx.keys;
     std::vector<TrayEntry*> all = OrderedEntries(false), shown = OrderedEntries(true);
     if (all.empty()) AppendMenuW(m, MF_STRING | MF_GRAYED, 0, T(L"No devices with battery info found"));
     else AppendMenuW(m, MF_STRING | MF_GRAYED, 0, T(L"Point at a device to show, hide or move it"));
@@ -1470,11 +1499,20 @@ void ShowMenu() {
             AppendMenuW(alertMenu, MF_STRING | (selectedThreshold == level ? MF_CHECKED : 0),
                         base + DEV_ALERT_FIRST + i, label.c_str());
         }
+        for (int i = 0, n = GetMenuItemCount(alertMenu); i < n; i++) {  // one choice: a dot, not a tick
+            MENUITEMINFOW mii{ sizeof(mii) };
+            mii.fMask = MIIM_FTYPE;
+            if (GetMenuItemInfoW(alertMenu, i, TRUE, &mii) && !(mii.fType & MFT_SEPARATOR)) {
+                mii.fType |= MFT_RADIOCHECK;
+                SetMenuItemInfoW(alertMenu, i, TRUE, &mii);
+            }
+        }
         AppendMenuW(sub, MF_POPUP, (UINT_PTR)alertMenu, T(L"Battery alerts"));
         icons.SetLast(sub, 0xEA8F);  // Ringer
         AppendMenuW(sub, MF_STRING, base + DEV_HISTORY, T(L"Battery history..."));
         icons.SetLast(sub, 0xE81C);  // History
         AppendMenuW(sub, MF_STRING, base + DEV_DASHBOARD, T(L"View in dashboard..."));
+        icons.SetLast(sub, 0xF246);  // ViewDashboard
         std::wstring line = DisplayName(*e) + L"  ·  " + StatusText(*e);
         AppendMenuW(m, MF_POPUP | (IsHidden(k) ? 0 : MF_CHECKED), (UINT_PTR)sub, line.c_str());
         icons.SetLast(m, widget::DeviceGlyph(e->st.kind, e->st.via == L"Bluetooth"));
@@ -1490,7 +1528,8 @@ void ShowMenu() {
     }
     if (!all.empty()) AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING | (g_recordHistory ? MF_CHECKED : 0), ID_RECORD_HISTORY, T(L"Record battery history"));
-    {
+    {   // every notification setting in one submenu
+        HMENU warn = CreatePopupMenu();
         HMENU sub = CreatePopupMenu();
         AppendMenuW(sub, MF_STRING, ID_LIMIT_OFF, T(L"Off"));
         AppendMenuW(sub, MF_SEPARATOR, 0, nullptr);
@@ -1500,12 +1539,15 @@ void ShowMenu() {
             if (g_chargeLimit == alerts::kChargeLimits[i]) checked = ID_LIMIT_FIRST + i;
         }
         CheckMenuRadioItem(sub, ID_LIMIT_OFF, ID_LIMIT_FIRST + alerts::kChargeLimitCount - 1, checked, MF_BYCOMMAND);
-        AppendMenuW(m, MF_POPUP, (UINT_PTR)sub, T(L"Notify when charged to (saves the battery)"));
+        AppendMenuW(warn, MF_POPUP, (UINT_PTR)sub, T(L"Notify when charged to (saves the battery)"));
+        AppendMenuW(warn, MF_STRING | (g_chargedAlert ? MF_CHECKED : 0), ID_CHARGED_ALERT, T(L"Notify when fully charged"));
+        AppendMenuW(warn, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(warn, MF_STRING | (g_tieredAlerts ? MF_CHECKED : 0), ID_TIERED_ALERTS, T(L"Warn again at 10% and 5%"));
+        AppendMenuW(warn, MF_STRING | (g_shortRuntimeAlert ? MF_CHECKED : 0) | (g_recordHistory ? 0 : MF_GRAYED), ID_SHORT_RUNTIME_ALERT,
+                    T(L"Warn when a battery won't last the day"));
+        AppendMenuW(m, MF_POPUP, (UINT_PTR)warn, T(L"Warn when..."));
+        icons.SetLast(m, 0xEA8F);  // Ringer
     }
-    AppendMenuW(m, MF_STRING | (g_chargedAlert ? MF_CHECKED : 0), ID_CHARGED_ALERT, T(L"Notify when fully charged"));
-    AppendMenuW(m, MF_STRING | (g_tieredAlerts ? MF_CHECKED : 0), ID_TIERED_ALERTS, T(L"Warn again at 10% and 5%"));
-    AppendMenuW(m, MF_STRING | (g_shortRuntimeAlert ? MF_CHECKED : 0) | (g_recordHistory ? 0 : MF_GRAYED), ID_SHORT_RUNTIME_ALERT,
-                T(L"Warn when a battery won't last the day"));
     {
         HMENU sub = CreatePopupMenu();
         AppendMenuW(sub, MF_STRING | (g_trackSince ? MF_CHECKED : 0), ID_TRACK_SINCE, T(L"Time since charge"));
@@ -1517,31 +1559,41 @@ void ShowMenu() {
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     // Display settings (PR #3292): how and where the devices are shown, in one submenu.
     HMENU display = CreatePopupMenu();
-    AppendMenuW(display, MF_STRING | (g_wantWidget && !g_myFinder ? MF_CHECKED : 0), ID_MODE_WIDGET,
-                T(L"Show on the taskbar (icon + percentage)"));
-    AppendMenuW(display, MF_STRING | (!g_wantWidget ? MF_CHECKED : 0), ID_MODE_TRAY, T(L"Show as tray icons"));
-    // Offered once MyDockFinder is running, or while it is the chosen mode.
-    if (g_myFinder || FindWindowW(L"MyFinderApp", nullptr))
-        AppendMenuW(display, MF_STRING | (g_wantWidget && g_myFinder ? MF_CHECKED : 0), ID_MODE_MYFINDER,
-                    T(L"Show on MyDockFinder (experimental)"));
-    AppendMenuW(display, MF_STRING | (g_trayDeviceIcons ? MF_CHECKED : 0) | (g_wantWidget ? MF_GRAYED : 0), ID_TRAY_DEVICE_ICONS,
-                T(L"Tray icons show the device type"));
+    {   // Battery style: three ways of drawing the taskbar strip, or tray icons
+        HMENU sub = CreatePopupMenu();
+        AppendMenuW(sub, MF_STRING, ID_STYLE_ICON, T(L"Icon"));
+        AppendMenuW(sub, MF_STRING, ID_STYLE_COMPACT_PERCENT, T(L"Icon (compact, percentage)"));
+        AppendMenuW(sub, MF_STRING, ID_STYLE_COMPACT_BAR, T(L"Icon (compact, bar)"));
+        AppendMenuW(sub, MF_STRING, ID_STYLE_RING, T(L"Ring"));
+        AppendMenuW(sub, MF_STRING, ID_STYLE_TRAY_ICON, T(L"Tray (device icon)"));
+        AppendMenuW(sub, MF_STRING, ID_STYLE_TRAY_PERCENT, T(L"Tray (battery percentage)"));
+        UINT checked = !g_wantWidget                           ? (g_trayDeviceIcons ? ID_STYLE_TRAY_ICON : ID_STYLE_TRAY_PERCENT)
+                     : g_widgetStyle == widget::Style::CompactPercent ? ID_STYLE_COMPACT_PERCENT
+                     : g_widgetStyle == widget::Style::CompactBar ? ID_STYLE_COMPACT_BAR
+                     : g_widgetStyle == widget::Style::Ring    ? ID_STYLE_RING : ID_STYLE_ICON;
+        CheckMenuRadioItem(sub, ID_STYLE_ICON, ID_STYLE_TRAY_PERCENT, checked, MF_BYCOMMAND);
+        AppendMenuW(sub, MF_SEPARATOR, 0, nullptr);
+        // Offered once MyDockFinder is running, or while it is chosen.
+        if (g_myFinder || FindWindowW(L"MyFinderApp", nullptr))
+            AppendMenuW(sub, MF_STRING | (g_myFinder ? MF_CHECKED : 0) | (g_wantWidget ? 0 : MF_GRAYED), ID_MODE_MYFINDER,
+                        T(L"Show on MyDockFinder (experimental)"));
+        AppendMenuW(display, MF_POPUP, (UINT_PTR)sub, T(L"Battery style"));
+    }
     AppendMenuW(display, MF_SEPARATOR, 0, nullptr);
     UINT bgFlags = MF_STRING | (g_widgetBackground ? MF_CHECKED : 0) | (g_wantWidget ? 0 : MF_GRAYED);
     AppendMenuW(display, bgFlags, ID_WIDGET_BACKGROUND, T(L"Background behind taskbar text (for transparent taskbars)"));
-    AppendMenuW(display, MF_STRING | (g_stacked ? MF_CHECKED : 0) | (g_wantWidget ? 0 : MF_GRAYED), ID_STACKED, T(L"Icons above percentages (narrower)"));
     AppendMenuW(display, MF_STRING | (g_showPercentSign ? MF_CHECKED : 0) | (g_wantWidget ? 0 : MF_GRAYED), ID_PERCENT_SIGN,
                 T(L"Show percent sign (%)"));
-    AppendMenuW(display, MF_STRING | (g_ringStyle ? MF_CHECKED : 0) | (g_wantWidget ? 0 : MF_GRAYED), ID_RING_STYLE,
-                T(L"Ring style (icon inside a battery ring)"));
     AppendMenuW(display, MF_STRING | (g_animateCharging ? MF_CHECKED : 0) | (g_wantWidget ? 0 : MF_GRAYED), ID_ANIMATE_CHARGING,
                 T(L"Animate charging devices"));
     AppendMenuW(display, MF_STRING | (g_connectionIcons ? MF_CHECKED : 0) | (g_wantWidget ? 0 : MF_GRAYED), ID_CONNECTION_ICONS,
                 T(L"Mark devices on a 2.4 GHz receiver"));
-    AppendMenuW(display, MF_STRING | (g_hoverCard ? MF_CHECKED : 0) | (g_wantWidget ? 0 : MF_GRAYED), ID_HOVER_CARD,
-                T(L"Show a card when the mouse rests on a device"));
-    AppendMenuW(display, MF_STRING | (g_hoverChart ? MF_CHECKED : 0) | (g_wantWidget && g_hoverCard && g_recordHistory ? 0 : MF_GRAYED),
+    AppendMenuW(display, MF_STRING | (g_hoverChart ? MF_CHECKED : 0) | (g_wantWidget && g_recordHistory ? 0 : MF_GRAYED),
                 ID_HOVER_CHART, T(L"Show the last 24 hours in the card"));
+    AppendMenuW(display, MF_STRING | (g_runtimeWidget ? MF_CHECKED : 0) | (g_wantWidget ? 0 : MF_GRAYED), ID_RUNTIME_WIDGET,
+                T(L"Show estimated time instead of % (when available)"));
+    // Everything about where the strip sits, in one submenu: along the taskbar, its spot on a left / right
+    // taskbar, and which monitors' taskbars show it.
     {
         HMENU sub = CreatePopupMenu();
         UINT f = MF_STRING | (g_wantWidget ? 0 : MF_GRAYED);
@@ -1562,53 +1614,52 @@ void ShowMenu() {
         AppendMenuW(sub, f, ID_POSITION_FIRST + count, custom.c_str());
         CheckMenuRadioItem(sub, ID_POSITION_FIRST, ID_POSITION_FIRST + count, checked, MF_BYCOMMAND);
         AppendMenuW(sub, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(sub, f | (g_farLeft ? MF_CHECKED : 0), ID_FAR_LEFT, T(L"At the left end of the taskbar"));
+        AppendMenuW(sub, f | (g_beforeApps ? MF_CHECKED : 0), ID_BEFORE_APPS, T(L"Just before the taskbar apps"));
         AppendMenuW(sub, f | (g_makeRoom ? MF_CHECKED : 0), ID_MAKE_ROOM, T(L"Make room for other taskbar widgets"));
+        // Left / right taskbar: choose where the column sits.
+        bool vertical = widget::Vertical();
+        auto& monitors = ctx.monitors;
+        monitors = widget::OtherMonitors();
+        if (monitors.size() > 31) monitors.resize(31);
+        if (vertical || !monitors.empty()) AppendMenuW(sub, MF_SEPARATOR, 0, nullptr);
+        if (vertical) {
+            HMENU place = CreatePopupMenu();
+            AppendMenuW(place, MF_STRING, ID_PLACE_AUTO, T(L"Automatic (keeps clear of app icons)"));
+            AppendMenuW(place, MF_STRING, ID_PLACE_TOP, T(L"Top of the taskbar"));
+            AppendMenuW(place, MF_STRING, ID_PLACE_TRAY, T(L"Above the notification area"));
+            AppendMenuW(place, MF_STRING, ID_PLACE_BOTTOM,
+                        T(L"Bottom of the taskbar (moves the taskbar icons up, Windows 11)"));
+            CheckMenuRadioItem(place, ID_PLACE_AUTO, ID_PLACE_BOTTOM,
+                               g_verticalPlace == widget::VerticalPlace::Top ? ID_PLACE_TOP
+                               : g_verticalPlace == widget::VerticalPlace::AboveTray ? ID_PLACE_TRAY
+                               : g_verticalPlace == widget::VerticalPlace::Bottom ? ID_PLACE_BOTTOM : ID_PLACE_AUTO,
+                               MF_BYCOMMAND);
+            AppendMenuW(sub, MF_POPUP, (UINT_PTR)place, T(L"Position on a vertical taskbar"));
+        }
+        // With more than one monitor: choose which taskbars show the widget (all, main only, or one monitor).
+        if (!monitors.empty()) {
+            HMENU on = CreatePopupMenu();
+            AppendMenuW(on, f, ID_MONITOR_ALL, T(L"All monitors"));
+            AppendMenuW(on, f, ID_MONITOR_MAIN, T(L"Main monitor only"));
+            UINT chosenId = g_widgetMonitor == L"main" ? ID_MONITOR_MAIN : ID_MONITOR_ALL;
+            bool found = g_widgetMonitor == L"all" || g_widgetMonitor == L"main";
+            std::vector<std::wstring> ids;
+            for (const auto& mo : monitors) ids.push_back(mo.id);
+            int chosen = found ? -1 : widget::FindMonitor(ids, g_widgetMonitor);
+            for (UINT i = 0; i < monitors.size(); i++) {
+                AppendMenuW(on, f, ID_MONITOR_FIRST + i, TF(L"{monitor} only", { { L"monitor", monitors[i].label } }).c_str());
+                if ((int)i == chosen) { chosenId = ID_MONITOR_FIRST + i; found = true; }
+            }
+            if (!found) {  // the chosen monitor is unplugged: the main taskbar shows the widget meanwhile
+                AppendMenuW(on, MF_STRING | MF_GRAYED, ID_MONITOR_FIRST + 31, T(L"Chosen monitor (not connected, shown on main)"));
+                chosenId = ID_MONITOR_FIRST + 31;
+            }
+            CheckMenuRadioItem(on, ID_MONITOR_ALL, ID_MONITOR_FIRST + 31, chosenId, MF_BYCOMMAND);
+            AppendMenuW(sub, MF_POPUP | (g_wantWidget ? 0 : MF_GRAYED), (UINT_PTR)on, T(L"Show the widget on"));
+            icons.SetLast(sub, 0xE7F4);  // TVMonitor
+        }
         AppendMenuW(display, MF_POPUP | (g_wantWidget ? 0 : MF_GRAYED), (UINT_PTR)sub, T(L"Position on the taskbar"));
-    }
-    // Left / right taskbar: choose where the column sits.
-    if (widget::Vertical()) {
-        HMENU sub = CreatePopupMenu();
-        AppendMenuW(sub, MF_STRING, ID_PLACE_AUTO, T(L"Automatic (keeps clear of app icons)"));
-        AppendMenuW(sub, MF_STRING, ID_PLACE_TOP, T(L"Top of the taskbar"));
-        AppendMenuW(sub, MF_STRING, ID_PLACE_TRAY, T(L"Above the notification area"));
-        AppendMenuW(sub, MF_STRING, ID_PLACE_BOTTOM,
-                    T(L"Bottom of the taskbar (moves the taskbar icons up, Windows 11)"));
-        CheckMenuRadioItem(sub, ID_PLACE_AUTO, ID_PLACE_BOTTOM,
-                           g_verticalPlace == widget::VerticalPlace::Top ? ID_PLACE_TOP
-                           : g_verticalPlace == widget::VerticalPlace::AboveTray ? ID_PLACE_TRAY
-                           : g_verticalPlace == widget::VerticalPlace::Bottom ? ID_PLACE_BOTTOM : ID_PLACE_AUTO,
-                           MF_BYCOMMAND);
-        AppendMenuW(display, MF_POPUP, (UINT_PTR)sub, T(L"Position on a vertical taskbar"));
-    }
-    AppendMenuW(display, MF_STRING | (g_farLeft ? MF_CHECKED : 0) | (g_wantWidget ? 0 : MF_GRAYED), ID_FAR_LEFT, T(L"At the left end of the taskbar"));
-    AppendMenuW(display, MF_STRING | (g_beforeApps ? MF_CHECKED : 0) | (g_wantWidget ? 0 : MF_GRAYED), ID_BEFORE_APPS,
-                T(L"Just before the taskbar apps"));
-    AppendMenuW(display, MF_STRING | (g_runtimeWidget ? MF_CHECKED : 0) | (g_wantWidget ? 0 : MF_GRAYED), ID_RUNTIME_WIDGET,
-                T(L"Show estimated time instead of % (when available)"));
-    // With more than one monitor: choose which taskbars show the widget (all, main only, or one monitor).
-    auto monitors = widget::OtherMonitors();
-    if (monitors.size() > 31) monitors.resize(31);
-    if (!monitors.empty()) {
-        HMENU sub = CreatePopupMenu();
-        UINT f = MF_STRING | (g_wantWidget ? 0 : MF_GRAYED);
-        AppendMenuW(sub, f, ID_MONITOR_ALL, T(L"All monitors"));
-        AppendMenuW(sub, f, ID_MONITOR_MAIN, T(L"Main monitor only"));
-        UINT checked = g_widgetMonitor == L"main" ? ID_MONITOR_MAIN : ID_MONITOR_ALL;
-        bool found = g_widgetMonitor == L"all" || g_widgetMonitor == L"main";
-        std::vector<std::wstring> ids;
-        for (const auto& mo : monitors) ids.push_back(mo.id);
-        int chosen = found ? -1 : widget::FindMonitor(ids, g_widgetMonitor);
-        for (UINT i = 0; i < monitors.size(); i++) {
-            AppendMenuW(sub, f, ID_MONITOR_FIRST + i, TF(L"{monitor} only", { { L"monitor", monitors[i].label } }).c_str());
-            if ((int)i == chosen) { checked = ID_MONITOR_FIRST + i; found = true; }
-        }
-        if (!found) {  // the chosen monitor is unplugged: the main taskbar shows the widget meanwhile
-            AppendMenuW(sub, MF_STRING | MF_GRAYED, ID_MONITOR_FIRST + 31, T(L"Chosen monitor (not connected, shown on main)"));
-            checked = ID_MONITOR_FIRST + 31;
-        }
-        CheckMenuRadioItem(sub, ID_MONITOR_ALL, ID_MONITOR_FIRST + 31, checked, MF_BYCOMMAND);
-        AppendMenuW(display, MF_POPUP | (g_wantWidget ? 0 : MF_GRAYED), (UINT_PTR)sub, T(L"Show the widget on"));
-        icons.SetLast(display, 0xE7F4);  // TVMonitor
     }
     AppendMenuW(display, MF_STRING | (g_brandColors ? MF_CHECKED : 0), ID_BRAND_COLORS, T(L"Brand colors (Razer green, Logitech blue, ...)"));
     AppendMenuW(display, MF_SEPARATOR, 0, nullptr);
@@ -1624,9 +1675,10 @@ void ShowMenu() {
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     // Language: automatic, every built-in or user-added language (in its own name), and a way to add one.
     i18n::Init();  // picks up language files added since the last time
-    auto languages = i18n::Available();
+    auto& languages = ctx.languages;
+    languages = i18n::Available();
     if (languages.size() > 64) languages.resize(64);
-    HBITMAP russianFlag = LoadBitmapW(g_inst, L"FLAG_RU");  // PR #1754
+    HBITMAP russianFlag = ctx.russianFlag = LoadBitmapW(g_inst, L"FLAG_RU");
     {
         HMENU sub = CreatePopupMenu();
         AppendMenuW(sub, MF_STRING, ID_LANG_AUTO, T(L"Automatic (Windows language)"));
@@ -1675,31 +1727,19 @@ void ShowMenu() {
     AppendMenuW(m, updateFlags, ID_AUTO_UPDATE, T(L"Automatically check for updates"));
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING, ID_EXIT, T(L"Exit"));
+    icons.Set(m, ID_DASHBOARD, false, 0xF246);       // ViewDashboard
     icons.Set(m, ID_REFRESH, false, 0xE72C);         // Refresh
     icons.Set(m, ID_REPORT, false, 0xE897);          // Help
     icons.Set(m, ID_SUPPORT, false, 0xEB51);         // Heart
     icons.Set(m, ID_UPDATE, false, 0xE777);          // UpdateRestore
     icons.Set(m, ID_EXIT, false, 0xE711);            // Cancel
-    POINT pt;
-    GetCursorPos(&pt);
-    SetForegroundWindow(g_hwnd);
-    // Opened from the taskbar, the menu must not overlap it: Windows only keeps a menu inside the monitor,
-    // so its last items (Exit) ended up under the taskbar. Excluding the taskbar's rectangle makes Windows
-    // open the menu above it (below / beside it for a top or side taskbar).
-    TPMPARAMS tpm{ sizeof(tpm) };
-    HWND under = GetAncestor(WindowFromPoint(pt), GA_ROOT);
-    wchar_t cls[32] = {};
-    if (under) GetClassNameW(under, cls, ARRAYSIZE(cls));
-    bool fromTaskbar = !wcscmp(cls, L"Shell_TrayWnd") || !wcscmp(cls, L"Shell_SecondaryTrayWnd");
-    if (fromTaskbar) GetWindowRect(under, &tpm.rcExclude);
-    bool sideBar = fromTaskbar && tpm.rcExclude.bottom - tpm.rcExclude.top > tpm.rcExclude.right - tpm.rcExclude.left;
-    UINT cmd = TrackPopupMenuEx(m, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON | (sideBar ? TPM_HORIZONTAL : TPM_VERTICAL) |
-                                       (i18n::Rtl() ? TPM_LAYOUTRTL : 0),
-                                pt.x, pt.y, g_hwnd, fromTaskbar ? &tpm : nullptr);
-    PostMessageW(g_hwnd, WM_NULL, 0, 0);
-    DestroyMenu(m);
-    if (russianFlag) DeleteObject(russianFlag);
-    memory_trim::Soon();
+    return m;
+}
+
+void RunMenuCommand(UINT cmd, const MenuContext& ctx) {
+    const auto& keys = ctx.keys;
+    const auto& languages = ctx.languages;
+    const auto& monitors = ctx.monitors;
     switch (cmd) {
         case ID_REFRESH: SetEvent(g_refreshEvt); break;
         case ID_AUTOSTART: SetAutostart(!AutostartEnabled()); break;
@@ -1710,22 +1750,14 @@ void ShowMenu() {
         case ID_DIM_SLEEPING: SetDimSleeping(!g_dimSleeping); break;
         case ID_RECORD_HISTORY: g_recordHistory = !g_recordHistory; SaveRecordHistory(g_recordHistory); UpdateWidget(); break;
         case ID_LIMIT_OFF: SetChargeLimit(0); break;
-        case ID_DASHBOARD:
-            dashboard::Show(g_hwnd);
-            {
-                std::vector<DeviceStatus> live;
-                for (auto& [k, e] : g_entries) live.push_back(e.st);
-                dashboard::UpdateDevices(live, battery_history::GetStore());
-            }
-            break;
+        case ID_DASHBOARD: OpenDashboard(L""); break;
         case ID_CHARGED_ALERT: g_chargedAlert = !g_chargedAlert; SaveBoolSetting(L"ChargedAlert", g_chargedAlert); break;
         case ID_TIERED_ALERTS: g_tieredAlerts = !g_tieredAlerts; SaveBoolSetting(L"TieredAlerts", g_tieredAlerts); break;
         case ID_SHORT_RUNTIME_ALERT: g_shortRuntimeAlert = !g_shortRuntimeAlert; SaveBoolSetting(L"ShortRuntimeAlert", g_shortRuntimeAlert); break;
-        case ID_HOVER_CARD:
         case ID_HOVER_CHART:
-            if (cmd == ID_HOVER_CARD) { g_hoverCard = !g_hoverCard; SaveBoolSetting(L"HoverCard", g_hoverCard); }
-            else { g_hoverChart = !g_hoverChart; SaveBoolSetting(L"HoverCardChart", g_hoverChart); }
-            widget::SetCardOptions(g_hoverCard, g_hoverChart);
+            g_hoverChart = !g_hoverChart;
+            SaveBoolSetting(L"HoverCardChart", g_hoverChart);
+            widget::SetCardChart(g_hoverChart);
             UpdateWidget();
             break;
         case ID_TRACK_SINCE: SetTrackSince(!g_trackSince); break;
@@ -1736,11 +1768,6 @@ void ShowMenu() {
             SaveBoolSetting(L"AnimateCharging", g_animateCharging);
             widget::SetAnimateCharging(g_animateCharging);
             break;
-        case ID_TRAY_DEVICE_ICONS:
-            g_trayDeviceIcons = !g_trayDeviceIcons;
-            SaveBoolSetting(L"TrayDeviceIcons", g_trayDeviceIcons);
-            for (auto& [k, e] : g_entries) ApplyEntry(e);
-            break;
         case ID_RUNTIME_WIDGET: g_runtimeWidget = !g_runtimeWidget; SaveRuntimeWidget(g_runtimeWidget); UpdateWidget(); break;
         case ID_WIDGET_BACKGROUND: SetWidgetBackground(!g_widgetBackground); break;
         case ID_MONITOR_ALL: SetWidgetMonitor(L"all"); break;
@@ -1748,9 +1775,7 @@ void ShowMenu() {
         case ID_LANG_ADD: i18n::OpenUserFolder(); break;
         case ID_MONITOR_MAIN: SetWidgetMonitor(L"main"); break;
         case ID_BRAND_COLORS: SetBrandColors(!g_brandColors); break;
-        case ID_STACKED: SetStacked(!g_stacked); break;
         case ID_PERCENT_SIGN: SetShowPercentSign(!g_showPercentSign); break;
-        case ID_RING_STYLE: SetRingStyle(!g_ringStyle); break;
         case ID_CONNECTION_ICONS: SetConnectionIcons(!g_connectionIcons); break;
         case ID_MAKE_ROOM: SetMakeRoom(!g_makeRoom); break;
         case ID_PLACE_AUTO: SetWidgetPlace(widget::VerticalPlace::Auto); break;
@@ -1765,17 +1790,29 @@ void ShowMenu() {
             if (!g_beforeApps && g_farLeft) SetFarLeft(false);
             SetBeforeApps(!g_beforeApps);
             break;
-        case ID_MODE_WIDGET:
-        case ID_MODE_MYFINDER:
-            if (g_myFinder != (cmd == ID_MODE_MYFINDER)) {
-                g_myFinder = cmd == ID_MODE_MYFINDER;
-                SaveBoolSetting(L"MyFinderWidget", g_myFinder);
-                widget::SetMyFinder(g_myFinder);
-                g_useWidget = false;  // the host changed: Reconcile re-creates the strip and refreshes it
-            }
+        case ID_STYLE_ICON:
+        case ID_STYLE_COMPACT_PERCENT:
+        case ID_STYLE_COMPACT_BAR:
+        case ID_STYLE_RING:
+            SetWidgetStyle(cmd == ID_STYLE_COMPACT_PERCENT ? widget::Style::CompactPercent
+                           : cmd == ID_STYLE_COMPACT_BAR   ? widget::Style::CompactBar
+                           : cmd == ID_STYLE_RING          ? widget::Style::Ring : widget::Style::Icon);
             SetMode(true);
             break;
-        case ID_MODE_TRAY: SetMode(false); break;
+        case ID_STYLE_TRAY_ICON:
+        case ID_STYLE_TRAY_PERCENT:
+            g_trayDeviceIcons = cmd == ID_STYLE_TRAY_ICON;
+            SaveBoolSetting(L"TrayDeviceIcons", g_trayDeviceIcons);
+            for (auto& [k, e] : g_entries) ApplyEntry(e);  // already in the tray: redraw the icons now
+            SetMode(false);
+            break;
+        case ID_MODE_MYFINDER:
+            g_myFinder = !g_myFinder;
+            SaveBoolSetting(L"MyFinderWidget", g_myFinder);
+            widget::SetMyFinder(g_myFinder);
+            g_useWidget = false;  // the host changed: Reconcile re-creates the strip and refreshes it
+            SetMode(true);
+            break;
         case ID_SUPPORT: ShellExecuteW(nullptr, L"open", L"https://github.com/sponsors/krisgfx9", nullptr, nullptr, SW_SHOWNORMAL); break;
         case ID_REPORT: report::Show(g_inst, g_hwnd); break;
         case ID_UPDATE: updates::Activate(g_hwnd); break;
@@ -1809,10 +1846,7 @@ void ShowMenu() {
                     case DEV_RESET_NAME: ResetDeviceName(key); break;
                     case DEV_ALERT_DEFAULT: SetAlertOverride(key, alerts::kUseDefault); break;
                     case DEV_ALERT_OFF: SetAlertOverride(key, alerts::kDisabled); break;
-                    case DEV_DASHBOARD:
-                        dashboard::Show(g_hwnd);
-                        dashboard::SelectDevice(key);
-                        break;
+                    case DEV_DASHBOARD: OpenDashboard(key); break;
                     case DEV_HISTORY: {
                         auto it = g_entries.find(key);
                         if (it != g_entries.end())
@@ -1828,6 +1862,152 @@ void ShowMenu() {
                 }
             }
     }
+}
+
+// Ticking an option or picking a choice keeps the menu open, so several can be changed in one go. Native
+// menus close on any choice, so a message filter takes the click (or Enter) on such an item, runs it, and
+// brings the open menu up to date from a freshly built copy. Commands that open a window, ask something,
+// reorder the devices or change the language still close the menu.
+struct OpenMenu { HMENU root = nullptr; MenuContext* ctx = nullptr; } g_openMenu;
+
+bool KeepsMenuOpen(UINT id) {
+    switch (id) {
+        case ID_AUTOSTART: case ID_HIDE_LAST_KNOWN: case ID_KEEP_MOUSE_LAST_KNOWN: case ID_TRAY_WHEN_EMPTY:
+        case ID_SHOW_DISCONNECTED: case ID_DIM_SLEEPING: case ID_RECORD_HISTORY: case ID_LIMIT_OFF:
+        case ID_CHARGED_ALERT: case ID_TIERED_ALERTS: case ID_SHORT_RUNTIME_ALERT: case ID_HOVER_CHART:
+        case ID_TRACK_SINCE: case ID_TRACK_AWAKE: case ID_TRACK_EMPTY: case ID_ANIMATE_CHARGING:
+        case ID_RUNTIME_WIDGET: case ID_WIDGET_BACKGROUND: case ID_MONITOR_ALL: case ID_MONITOR_MAIN: case ID_BRAND_COLORS:
+        case ID_PERCENT_SIGN: case ID_CONNECTION_ICONS: case ID_MAKE_ROOM:
+        case ID_PLACE_AUTO: case ID_PLACE_TOP: case ID_PLACE_TRAY: case ID_PLACE_BOTTOM: case ID_FAR_LEFT: case ID_BEFORE_APPS:
+        case ID_STYLE_ICON: case ID_STYLE_COMPACT_PERCENT: case ID_STYLE_COMPACT_BAR: case ID_STYLE_RING: case ID_STYLE_TRAY_ICON: case ID_STYLE_TRAY_PERCENT:
+        case ID_MODE_MYFINDER:
+        case ID_AUTO_UPDATE:
+            return true;
+    }
+    if (id >= ID_POSITION_FIRST && id < ID_POSITION_FIRST + ARRAYSIZE(POSITION_OFFSETS)) return true;  // not "Custom..."
+    if (id >= ID_LIMIT_FIRST && id < ID_LIMIT_FIRST + (UINT)alerts::kChargeLimitCount) return true;
+    if (id >= ID_POLL_FIRST && id < ID_POLL_FIRST + ARRAYSIZE(POLL_SECONDS)) return true;
+    if (id >= ID_MONITOR_FIRST && id < ID_MONITOR_FIRST + 31) return true;
+    if (id >= ID_DEVICE_FIRST) {
+        UINT slot = (id - ID_DEVICE_FIRST) % DEV_STRIDE;
+        return slot == DEV_TOGGLE || slot == DEV_ALERT_DEFAULT || slot == DEV_ALERT_OFF ||
+               (slot >= DEV_ALERT_FIRST && slot < DEV_ALERT_FIRST + (UINT)alerts::kThresholdCount);
+    }
+    return false;
+}
+
+// Copies check marks, grayed states and labels from `fresh` onto the open menu `live`, item by item. Where the
+// two differ in shape (an item came or went), that part is left as it is.
+void SyncMenu(HMENU live, HMENU fresh) {
+    int n = GetMenuItemCount(live);
+    if (n != GetMenuItemCount(fresh)) return;
+    for (int i = 0; i < n; i++) {
+        wchar_t liveText[256] = {}, freshText[256] = {};
+        MENUITEMINFOW a{ sizeof(a) }, b{ sizeof(b) };
+        a.fMask = b.fMask = MIIM_ID | MIIM_STATE | MIIM_SUBMENU | MIIM_FTYPE | MIIM_STRING;
+        a.dwTypeData = liveText; a.cch = ARRAYSIZE(liveText);
+        b.dwTypeData = freshText; b.cch = ARRAYSIZE(freshText);
+        if (!GetMenuItemInfoW(live, i, TRUE, &a) || !GetMenuItemInfoW(fresh, i, TRUE, &b)) continue;
+        if ((a.fType & MFT_SEPARATOR) || (b.fType & MFT_SEPARATOR)) continue;
+        if ((a.hSubMenu != nullptr) != (b.hSubMenu != nullptr) || (!a.hSubMenu && a.wID != b.wID)) continue;
+        MENUITEMINFOW set{ sizeof(set) };
+        set.fMask = MIIM_STATE | MIIM_FTYPE;
+        set.fState = (a.fState & MFS_HILITE) | (b.fState & (MFS_CHECKED | MFS_GRAYED));
+        set.fType = (a.fType & ~MFT_RADIOCHECK) | (b.fType & MFT_RADIOCHECK);  // a dot, not a tick, for a picked choice
+        if (wcscmp(liveText, freshText)) { set.fMask |= MIIM_STRING; set.dwTypeData = freshText; }
+        SetMenuItemInfoW(live, i, TRUE, &set);
+        if (a.hSubMenu) SyncMenu(a.hSubMenu, b.hSubMenu);
+    }
+}
+
+BOOL CALLBACK RedrawMenuWindow(HWND w, LPARAM) {
+    wchar_t cls[16] = {};
+    GetClassNameW(w, cls, ARRAYSIZE(cls));
+    if (!wcscmp(cls, L"#32768")) InvalidateRect(w, nullptr, TRUE);
+    return TRUE;
+}
+
+// The item Enter would choose: the highlighted one in the open submenu deepest down.
+bool HighlightedItem(HMENU menu, UINT& id, UINT& state) {
+    for (int i = 0, n = GetMenuItemCount(menu); i < n; i++) {
+        MENUITEMINFOW mii{ sizeof(mii) };
+        mii.fMask = MIIM_ID | MIIM_STATE | MIIM_SUBMENU | MIIM_FTYPE;
+        if (!GetMenuItemInfoW(menu, i, TRUE, &mii) || !(mii.fState & MFS_HILITE)) continue;
+        if (mii.hSubMenu) return HighlightedItem(mii.hSubMenu, id, state);
+        if (mii.fType & MFT_SEPARATOR) return false;
+        id = mii.wID;
+        state = mii.fState;
+        return true;
+    }
+    return false;
+}
+
+LRESULT CALLBACK KeepMenuOpenFilter(int code, WPARAM wp, LPARAM lp) {
+    const MSG* msg = reinterpret_cast<const MSG*>(lp);
+    if (code == MSGF_MENU && g_openMenu.root && msg &&
+        (msg->message == WM_LBUTTONUP || msg->message == WM_RBUTTONUP ||  // TPM_RIGHTBUTTON: either button chooses
+         (msg->message == WM_KEYDOWN && msg->wParam == VK_RETURN))) {
+        UINT id = 0, state = 0;
+        bool found = false;
+        if (msg->message != WM_KEYDOWN) {
+            HWND under = WindowFromPoint(msg->pt);
+            wchar_t cls[16] = {};
+            if (under) GetClassNameW(under, cls, ARRAYSIZE(cls));
+            HMENU menu = !wcscmp(cls, L"#32768") ? (HMENU)SendMessageW(under, MN_GETHMENU, 0, 0) : nullptr;
+            int pos = menu ? MenuItemFromPoint(nullptr, menu, msg->pt) : -1;
+            MENUITEMINFOW mii{ sizeof(mii) };
+            mii.fMask = MIIM_ID | MIIM_STATE | MIIM_SUBMENU | MIIM_FTYPE;
+            if (pos >= 0 && GetMenuItemInfoW(menu, pos, TRUE, &mii) && !mii.hSubMenu && !(mii.fType & MFT_SEPARATOR)) {
+                id = mii.wID;
+                state = mii.fState;
+                found = true;
+            }
+        } else {
+            found = HighlightedItem(g_openMenu.root, id, state);
+        }
+        if (found && !(state & MFS_DISABLED) && KeepsMenuOpen(id)) {
+            RunMenuCommand(id, *g_openMenu.ctx);
+            MenuIcons scratchIcons(g_lightTaskbar);
+            MenuContext scratch;
+            HMENU fresh = BuildMenu(scratchIcons, scratch);
+            SyncMenu(g_openMenu.root, fresh);
+            DestroyMenu(fresh);
+            EnumThreadWindows(GetCurrentThreadId(), RedrawMenuWindow, 0);
+            return TRUE;  // swallowed: the menu stays open
+        }
+    }
+    return CallNextHookEx(nullptr, code, wp, lp);
+}
+
+void ShowMenu() {
+    ApplyMenuTheme(g_lightTaskbar);
+    MenuIcons icons(g_lightTaskbar);  // freed after the menu closes
+    MenuContext ctx;
+    HMENU m = BuildMenu(icons, ctx);
+    POINT pt;
+    GetCursorPos(&pt);
+    SetForegroundWindow(g_hwnd);
+    // Opened from the taskbar, the menu must not overlap it: Windows only keeps a menu inside the monitor,
+    // so its last items (Exit) ended up under the taskbar. Excluding the taskbar's rectangle makes Windows
+    // open the menu above it (below / beside it for a top or side taskbar).
+    TPMPARAMS tpm{ sizeof(tpm) };
+    HWND under = GetAncestor(WindowFromPoint(pt), GA_ROOT);
+    wchar_t cls[32] = {};
+    if (under) GetClassNameW(under, cls, ARRAYSIZE(cls));
+    bool fromTaskbar = !wcscmp(cls, L"Shell_TrayWnd") || !wcscmp(cls, L"Shell_SecondaryTrayWnd");
+    if (fromTaskbar) GetWindowRect(under, &tpm.rcExclude);
+    bool sideBar = fromTaskbar && tpm.rcExclude.bottom - tpm.rcExclude.top > tpm.rcExclude.right - tpm.rcExclude.left;
+    g_openMenu = { m, &ctx };
+    HHOOK hook = SetWindowsHookExW(WH_MSGFILTER, KeepMenuOpenFilter, nullptr, GetCurrentThreadId());
+    UINT cmd = TrackPopupMenuEx(m, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON | (sideBar ? TPM_HORIZONTAL : TPM_VERTICAL) |
+                                       (i18n::Rtl() ? TPM_LAYOUTRTL : 0),
+                                pt.x, pt.y, g_hwnd, fromTaskbar ? &tpm : nullptr);
+    if (hook) UnhookWindowsHookEx(hook);
+    g_openMenu = {};
+    PostMessageW(g_hwnd, WM_NULL, 0, 0);
+    DestroyMenu(m);
+    memory_trim::Soon();
+    RunMenuCommand(cmd, ctx);
 }
 
 // ---- worker thread ----------------------------------------------------------------------------
@@ -2419,9 +2599,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdLine, int) {
     g_shortRuntimeAlert = LoadBoolSetting(L"ShortRuntimeAlert", true);
     g_chargedAlert = LoadBoolSetting(L"ChargedAlert", true);
     g_tieredAlerts = LoadBoolSetting(L"TieredAlerts", true);
-    g_hoverCard = LoadBoolSetting(L"HoverCard", true);
     g_hoverChart = LoadBoolSetting(L"HoverCardChart", true);
-    widget::SetCardOptions(g_hoverCard, g_hoverChart);
+    widget::SetCardChart(g_hoverChart);
     g_trackSince = LoadTrackSince();
     g_trackAwake = LoadTrackAwake();
     g_trackEmpty = LoadTrackEmpty();
@@ -2431,16 +2610,14 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdLine, int) {
     widget::SetAnimateCharging(g_animateCharging);
     g_widgetBackground = LoadWidgetBackground();
     g_brandColors = LoadBrandColors();
-    g_stacked = LoadStacked();
+    g_widgetStyle = LoadWidgetStyle();
+    widget::SetStyle(g_widgetStyle);
     g_makeRoom = LoadMakeRoom();
     widget::SetMakeRoom(g_makeRoom);
     g_farLeft = LoadFarLeft();
     g_pollIntervalMs = LoadPollSeconds() * 1000;
-    widget::SetStacked(g_stacked);
     g_showPercentSign = LoadShowPercentSign();
     widget::SetShowPercentSign(g_showPercentSign);
-    g_ringStyle = LoadRingStyle();
-    widget::SetRingStyle(g_ringStyle);
     g_connectionIcons = LoadConnectionIcons();
     widget::SetConnectionIcons(g_connectionIcons);
     g_verticalPlace = LoadVerticalPlace();
@@ -2457,6 +2634,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdLine, int) {
     LoadAliases();
     LoadAlertThresholds();
     battery_history::Initialize(g_demo);
+    battery_history::SetDashboardOpener(OpenDashboard);
     battery_intelligence::Initialize(g_demo);
     Reconcile();
     UpdatePlaceholder();  // something to click on until the first poll finishes
