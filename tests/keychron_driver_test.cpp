@@ -370,6 +370,35 @@ int main() {
     assert(ctx.out.size() == 1 && ctx.out[0].key == L"keychron:D029" && ctx.out[0].name == L"Keychron M6");
     assert(ctx.out[0].percent == 66 && !ctx.out[0].charging && ctx.out[0].kind == DeviceKind::Mouse);
 
+    // BM25 on Link-KM (D026) or cable (D062): the device key stays the same.
+    auto bm25Receiver = UltraCollection();
+    bm25Receiver.pid = 0xD026;
+    auto bm25Cable = UltraCollection();
+    bm25Cable.pid = 0xD062;
+    const auto bm25Slot = UltraReply(0xB6, 0x03,
+        { { 2, 0x34 }, { 3, 0x34 }, { 4, 0x62 }, { 5, 0xD0 }, { 6, 1 } });
+    ctx = Poll(bm25Receiver, { { { 0xB5, 0x03 }, bm25Slot },
+                               { { 0xB3, 0x06 }, UltraReply(0xB4, 0x06, { { 19, 7 } }) } });
+    assert(ctx.out.size() == 1 && ctx.out[0].name == L"Keychron BM25");
+    assert(ctx.out[0].percent == 7 && !ctx.out[0].charging && ctx.out[0].via == L"2.4 GHz receiver");
+    const auto bm25Key = ctx.out[0].key;
+    ctx = PollAll({ bm25Receiver, bm25Cable }, { { { 0xB5, 0x03 }, bm25Slot },
+                                               { { 0xB3, 0x06 }, UltraReply(0xB4, 0x06, { { 19, 0x8D } }) } });
+    assert(ctx.out.size() == 1 && ctx.out[0].key == bm25Key);
+    assert(ctx.out[0].percent == 13 && ctx.out[0].charging && ctx.out[0].via == L"USB cable");
+    assert((writes == std::vector<std::vector<BYTE>>{ kUltraAskBase }));
+
+    auto otherSlot = bm25Slot;
+    otherSlot[5] = 0x64;  // another Link-KM mouse, not a BM25
+    ctx = Poll(bm25Receiver, { { { 0xB5, 0x03 }, otherSlot } });
+    assert(ctx.out.empty() && writes.size() == 1 && writes[0] == kUltraAskSlots);
+    auto offlineSlot = bm25Slot;
+    offlineSlot[7] = 0;
+    ctx = Poll(bm25Receiver, { { { 0xB5, 0x03 }, offlineSlot } });
+    assert(ctx.out.empty() && writes.size() == 1 && writes[0] == kUltraAskSlots);
+    ctx = Poll(bm25Cable, { { { 0xB3, 0x06 }, UltraReply(0xB6, 0x06, { { 19, 0x8D } }) } });
+    assert(ctx.out.empty());
+
     // Other collections on D028 (e.g. FF0B:0104) are not opened by the Ultra-Link path.
     opens = 0;
     ctx = Poll(UltraCollection(0xFF0B), { { { 0xB5, 0x03 }, UltraSlots(0, 1) } });

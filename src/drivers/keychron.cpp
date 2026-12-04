@@ -34,6 +34,8 @@
 // as the Launcher's getKReciverState does; report B3 [06] returns the mouse's base info, whose byte 19
 // is the power byte: bits 0-6 = battery %, bit 7 = charging (the Launcher's power.value/power.state,
 // also used for its battery-life estimate). Read-only; from launcher.keychron.com main.js.
+// The BM25 (3434:D062) uses the same Launcher protocol on its USB cable and through Link-KM
+// (3434:D026). Verified on hardware: B6 03 lists the receiver slots; B4 06 reports battery/charging.
 // Ultra 8K keyboards (ZMK firmware on a Realtek RTL8762G, e.g. the Q6 Ultra 8K, 3434:1260) sit behind
 // the same Ultra-Link 8K receiver. Its raw HID collection FF60:0061 answers B2 with its three slots (at
 // bytes 2/7/12: vid LE16, pid LE16 = the keyboard's USB product id, status, 1 = connected) and tunnels
@@ -272,7 +274,7 @@ constexpr BYTE kUltraMouseReport = 0xB3;
 
 // Sends report `id` [cmd] on the FFC1 collection and waits up to 600 ms for an input report whose
 // first payload byte (after the report id) is cmd; other reports on the channel are skipped.
-bool UltraQuery(HidDev& d, BYTE id, BYTE cmd, std::vector<BYTE>& r) {
+bool UltraQuery(HidDev& d, BYTE id, BYTE cmd, std::vector<BYTE>& r, BYTE replyId = 0) {
     d.Flush();
     if (!d.Write({id, cmd})) return false;
     ULONGLONG end = GetTickCount64() + 600;
@@ -280,7 +282,7 @@ bool UltraQuery(HidDev& d, BYTE id, BYTE cmd, std::vector<BYTE>& r) {
         int left = (int)((LONGLONG)end - (LONGLONG)GetTickCount64());
         int n = d.Read(r, left);
         if (n < 0) return false;
-        if (n >= 21 && r[1] == cmd) return true;
+        if (n >= 21 && r[1] == cmd && (!replyId || r[0] == replyId)) return true;
     }
     return false;
 }
@@ -319,6 +321,45 @@ void PollUltraLink(PollContext& ctx) {
             s.charging = (power & 0x80) != 0;
             ctx.Add(s, 0x3434, rpid);
             break;
+        }
+    }
+}
+
+constexpr USHORT kBm25 = 0xD062;
+
+void PollBm25(PollContext& ctx) {
+    // Prefer the cable while charging. Use the same key across both transports.
+    for (USHORT pid : {kBm25, kLinkKm}) {
+        const bool wired = pid == kBm25;
+        for (const HidColl* c : ctx.Find(0x3434, pid, [](const HidColl& c) {
+            return c.page() == 0xFFC1 && c.usage() == 1 && c.inLen() == 64 && c.outLen() == 64;
+        })) {
+            HidDev d;
+            if (!d.Open(*c)) continue;
+            std::vector<BYTE> r;
+            if (!wired) {
+                if (!UltraQuery(d, kUltraReceiverReport, 0x03, r, 0xB6)) continue;
+                bool connected = false;
+                for (int off : {3, 8, 13}) {
+                    const USHORT vid = (USHORT)(r[off] | (r[off + 1] << 8));
+                    const USHORT model = (USHORT)(r[off + 2] | (r[off + 3] << 8));
+                    if (vid == 0x3434 && model == kBm25 && r[off + 4] == 1) connected = true;
+                }
+                if (!connected) continue;
+            }
+            if (!UltraQuery(d, kUltraMouseReport, 0x06, r, 0xB4)) continue;
+            const BYTE power = r[20];  // payload byte 19
+            const int percent = power & 0x7F;
+            if (power == 0 || percent > 100) continue;
+            DeviceStatus s;
+            s.key = L"keychron:" + Hex4(kBm25);
+            s.name = L"Keychron BM25";
+            s.kind = DeviceKind::Mouse;
+            s.via = wired ? L"USB cable" : L"2.4 GHz receiver";
+            s.percent = percent;
+            s.charging = (power & 0x80) != 0;
+            ctx.Add(s, 0x3434, pid);
+            return;
         }
     }
 }
@@ -379,6 +420,7 @@ void PollKeychron(PollContext& ctx) {
     PollNape(ctx);
     PollLegacy(ctx);
     PollUltraLink(ctx);
+    PollBm25(ctx);
     PollUltraKeyboard(ctx);
     for (auto [vid, pid] : ctx.Products(0x3434)) {
         for (const HidColl* c : ctx.Find(vid, pid, [](const HidColl& c) { return c.page() >= 0xFF00 && c.outLen() == 65 && c.inLen() == 65; })) {
