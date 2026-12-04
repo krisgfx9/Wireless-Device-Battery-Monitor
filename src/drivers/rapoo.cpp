@@ -47,6 +47,7 @@ const Model kModels[] = {
     { 0x4618, 0x1418, L"Rapoo VT9 Max" },
     { 0x4415, 0x1215, L"Rapoo VT3 Pro" },
     { 0x4433, 0x1233, L"Rapoo VT1 Pro Max" },
+    { 0x0000, 0x185A, L"Rapoo VT9 Pro" },  // cable PID not known yet
 };
 
 const Model* FindModel(USHORT pid) {
@@ -59,7 +60,8 @@ const Model* FindModel(USHORT pid) {
 bool IsLegacyVT3Pro(USHORT pid) {
     return pid == 0x1215 || pid == 0x4415 ||  // VT3 Pro
            pid == 0x1233 || pid == 0x4433 ||  // VT1 Pro Max (issue #136 captures)
-           pid == 0x1244;                      // VT3 Pro Max receiver (issue #2258)
+           pid == 0x1244 ||                    // VT3 Pro Max receiver (issue #2258)
+           pid == 0x185A;                      // VT9 Pro receiver (passive capture, 65% confirmed on the mouse)
 }
 
 // Keep open handles between polls (like PollXenta) so Windows buffers passive status reports
@@ -128,7 +130,8 @@ void PollRapoo(PollContext& ctx) {
             if (!ReadBattery(slot, *c, battery, profile, fresh)) continue;
 
             const Model* model = FindModel(battery.mousePid ? battery.mousePid : pid);
-            USHORT identity = model ? model->cable : (battery.mousePid ? battery.mousePid : pid);
+            USHORT identity = model ? (model->cable ? model->cable : model->receiver)
+                                    : (battery.mousePid ? battery.mousePid : pid);
             DeviceStatus s;
             s.key = L"rapoo:" + Hex4(identity);
             s.name = model ? model->name : HidProduct(*c);
