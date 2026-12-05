@@ -1524,7 +1524,7 @@ void ShowMenu() {
     if (g_myFinder || FindWindowW(L"MyFinderApp", nullptr))
         AppendMenuW(display, MF_STRING | (g_wantWidget && g_myFinder ? MF_CHECKED : 0), ID_MODE_MYFINDER,
                     T(L"Show on MyDockFinder (experimental)"));
-    AppendMenuW(display, MF_STRING | (g_trayDeviceIcons ? MF_CHECKED : 0) | (g_wantWidget ? MF_GRAYED : 0), ID_TRAY_DEVICE_ICONS,
+    AppendMenuW(display, MF_STRING | (g_trayDeviceIcons ? MF_CHECKED : 0) | (g_useWidget ? MF_GRAYED : 0), ID_TRAY_DEVICE_ICONS,
                 T(L"Tray icons show the device type"));
     AppendMenuW(display, MF_SEPARATOR, 0, nullptr);
     UINT bgFlags = MF_STRING | (g_widgetBackground ? MF_CHECKED : 0) | (g_wantWidget ? 0 : MF_GRAYED);

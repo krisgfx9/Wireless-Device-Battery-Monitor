@@ -1914,6 +1914,17 @@ LRESULT CALLBACK WidgetProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     return DefWindowProcW(h, msg, wp, lp);
 }
 
+// Explorer's primary taskbar. Programs that host the notification area themselves (RustyFiles' dock
+// with its tray host) create another top-level window of class Shell_TrayWnd in front of Explorer's,
+// so the first one FindWindow returns may not be the taskbar. Explorer's is the one with the
+// notification area (TrayNotifyWnd) inside.
+HWND ExplorerTaskbar() {
+    for (HWND t = FindWindowExW(nullptr, nullptr, L"Shell_TrayWnd", nullptr); t;
+         t = FindWindowExW(nullptr, t, L"Shell_TrayWnd", nullptr))
+        if (FindWindowExW(t, nullptr, L"TrayNotifyWnd", nullptr)) return t;
+    return nullptr;
+}
+
 }  // namespace
 
 namespace widget {
@@ -1928,8 +1939,10 @@ wchar_t DeviceGlyph(DeviceKind kind, bool bluetooth) { return Glyph(kind, blueto
 
 bool Create(HINSTANCE inst, HWND notifyWnd, UINT clickMsg, bool lightTheme) {
     Destroy();
-    g_taskbar = FindWindowW(g_myFinder ? L"MyFinderApp" : L"Shell_TrayWnd", nullptr);
-    if (!g_taskbar || (!g_myFinder && !FindWindowExW(g_taskbar, nullptr, L"TrayNotifyWnd", nullptr))) {
+    g_taskbar = g_myFinder ? FindWindowW(L"MyFinderApp", nullptr) : ExplorerTaskbar();
+    // A taskbar that another program has hidden (e.g. a dock that replaces it) would carry the strip
+    // out of sight: report failure so the caller shows tray icons instead, and tries again later.
+    if (!g_taskbar || (!g_myFinder && !IsWindowVisible(g_taskbar))) {
         g_taskbar = nullptr;
         return false;
     }
@@ -2031,7 +2044,22 @@ void Destroy() {
     g_paintedBarClient = {};
 }
 
-bool Alive() { return g_wnd && IsWindow(g_wnd) && g_taskbar && IsWindow(g_taskbar) && (!g_myFinder || g_compositionReady); }
+bool Alive() {
+    if (!(g_wnd && IsWindow(g_wnd) && g_taskbar && IsWindow(g_taskbar) && (!g_myFinder || g_compositionReady))) return false;
+    if (g_myFinder) return true;
+    // The strip is a child of Explorer's taskbar, so it is invisible whenever the taskbar is hidden
+    // (RustyFiles' dock mode and similar taskbar replacements hide it with SWP_HIDEWINDOW). Once it has
+    // stayed hidden for a moment, report the strip as gone so Reconcile() falls back to tray icons,
+    // which such docks show. Auto-hide keeps the window visible (it only slides away), so it is unaffected.
+    static ULONGLONG hiddenSince = 0;
+    if (IsWindowVisible(g_taskbar)) {
+        hiddenSince = 0;
+        return true;
+    }
+    ULONGLONG now = GetTickCount64();
+    if (!hiddenSince) hiddenSince = now;
+    return now - hiddenSince < 2000;
+}
 
 // The 100 ms repaint runs only while the animation is on and something is charging.
 void UpdateChargeTimer() {
