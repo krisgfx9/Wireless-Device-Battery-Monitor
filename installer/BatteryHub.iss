@@ -105,15 +105,35 @@ begin
   Result := '"' + ExpandConstant('{app}\WirelessBattery.exe') + '"';
 end;
 
-{ Removes the startup entry only if it points at this installed copy, so a portable copy's
-  "Start with Windows" setting is left alone. }
+{ Removes HKCU Run and the elevated logon task for this install. }
 procedure RemoveOwnAutostart();
 var
   Value: String;
+  ResultCode: Integer;
 begin
   if RegQueryStringValue(HKCU, RunKey, 'WirelessBattery', Value) and
      ((CompareText(Value, InstalledRunValue()) = 0) or (CompareText(Value, OldRunValue()) = 0)) then
     RegDeleteValue(HKCU, RunKey, 'WirelessBattery');
+  Exec('schtasks.exe', '/Delete /F /TN "WirelessBattery"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+end;
+
+procedure InstallElevatedAutostart();
+var
+  ResultCode: Integer;
+  Tr: String;
+begin
+  { Prefer a logon task with highest privileges so FPS ETW works without a second UAC prompt.
+    Embedded quotes keep paths with spaces as one /TR argument. }
+  Tr := '\"' + ExpandConstant('{app}\BatteryHub.exe') + '\"';
+  Exec('schtasks.exe',
+    '/Create /F /TN "WirelessBattery" /SC ONLOGON /RL HIGHEST /TR "' + Tr + '"',
+    '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  if ResultCode <> 0 then
+    RegWriteStringValue(HKCU, RunKey, 'WirelessBattery', InstalledRunValue())
+  else
+    RegDeleteValue(HKCU, RunKey, 'WirelessBattery');
+  { Stop Razer Cortex from competing for the Game HUD slot. }
+  RegDeleteValue(HKLM, RunKey, 'RazerCortex');
 end;
 
 { An entry that still starts the old exe of this copy now starts BatteryHub.exe (also on silent updates). }
@@ -182,9 +202,8 @@ begin
     MigrateAutostart();
   if (CurStep = ssPostInstall) and not IsUpdate() then
   begin
-    { Same value the app's own "Start with Windows" menu item writes, so the two stay in sync. }
     if WizardIsTaskSelected('autostart') then
-      RegWriteStringValue(HKCU, RunKey, 'WirelessBattery', InstalledRunValue())
+      InstallElevatedAutostart()
     else
       RemoveOwnAutostart();
   end;

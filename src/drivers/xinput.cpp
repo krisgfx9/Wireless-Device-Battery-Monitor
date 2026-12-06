@@ -14,6 +14,10 @@
 #include <roapi.h>
 #include <winstring.h>
 #include <xinput.h>
+// shortcut: GCC 16 mingw-w64 defines IReference<BYTE> and IReference<boolean> twice, drop this when the header builds clean
+#ifndef ____FIReference_1_boolean_INTERFACE_DEFINED__
+#define ____FIReference_1_boolean_INTERFACE_DEFINED__
+#endif
 #include <windows.system.power.h>
 // MinGW's windows.devices.power.h names BatteryStatus without its namespace; make it visible there.
 namespace ABI { namespace Windows { namespace Devices { namespace Power {

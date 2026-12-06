@@ -26,7 +26,7 @@ struct DeviceStatus {
     bool charging   = false;
     bool full       = false;   // on power and fully charged (charging may also be set)
     bool asleep     = false;   // receiver answered but the device is sleeping (keep last value)
-    bool connected  = true;    // false: receiver present, device switched off (hidden)
+    bool connected  = true;    // false: receiver present or device dropped off (still shown, dimmed)
     int  millivolts = 0;       // battery voltage when reported (0 = unknown)
     int  graceSec   = 0;       // keep showing the last value this long if the device stops answering
     unsigned short vid = 0;    // USB / Bluetooth HID vendor id when known (picks the brand color)

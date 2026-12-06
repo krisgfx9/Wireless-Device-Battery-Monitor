@@ -42,6 +42,9 @@
 #include "rename_dialog.h"
 #include "offset_dialog.h"
 #include "widget.h"
+#include "metrics.h"
+#include "metrics_fps.h"
+#include "overlay.h"
 #include "app_version.h"
 #include "update_win.h"
 #include "update_apply.h"
@@ -56,6 +59,8 @@ constexpr UINT_PTR TIMER_DEBOUNCE = 1;
 constexpr UINT_PTR TIMER_WIDGET = 2;
 constexpr UINT_PTR TIMER_ALERT_ICON = 3;
 constexpr UINT_PTR TIMER_RESUME = 4;
+constexpr UINT_PTR TIMER_HUD = 5;
+constexpr int HOTKEY_HUD = 1;
 constexpr GUID kConsoleDisplayStateGuid = {
     0x6fe69556, 0x704a, 0x47a0, { 0x8f, 0x24, 0xc2, 0x8d, 0x93, 0x6f, 0xda, 0x47 }
 };
@@ -80,6 +85,7 @@ enum MenuId : UINT {
     ID_UPDATE = 200, ID_AUTO_UPDATE,
     ID_LANG_AUTO = 400, ID_LANG_ADD, ID_LANG_FIRST,  // "Language": ID_LANG_FIRST + 0..63
     ID_MONITOR_ALL = 300, ID_MONITOR_MAIN, ID_MONITOR_FIRST,  // "Show the widget on": ID_MONITOR_FIRST + 0..31
+    ID_HUD_TOGGLE = 900, ID_HUD_FPS, ID_HUD_TIME, ID_HUD_PLAYTIME, ID_HUD_NET, ID_HUD_CPU, ID_HUD_GPU, ID_HUD_RAM,
     ID_DEVICE_FIRST = 1000
 };
 enum DeviceCmd : UINT {
@@ -91,6 +97,8 @@ enum DeviceCmd : UINT {
 const wchar_t* kAppName = L"BatteryHub";
 const wchar_t* kRunKey = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const wchar_t* kRunValue = L"WirelessBattery";
+const wchar_t* kTaskName = L"WirelessBattery";
+const wchar_t* kCortexRunValue = L"RazerCortex";
 
 const wchar_t* kSettingsKey = L"Software\\WirelessBattery";
 
@@ -112,7 +120,7 @@ bool g_useWidget = false;      // what is actually shown right now
 bool g_hideLastKnown = false;  // hide (last known) / asleep devices from taskbar and tray
 bool g_trayWhenEmpty = false;  // taskbar mode: swap the strip for the tray placeholder while no device is shown
 bool g_emptyToTray = false;    // that swap is in effect right now
-bool g_showDisconnectedDevices = false;  // opt-in, explicit driver-reported offline devices only
+bool g_showDisconnectedDevices = true;  // show a device that is off; the menu check still hides it
 bool g_dimSleeping = true;  // dim a sleeping device's last known value (menu option, on by default)
 bool g_recordHistory = true;  // save readings for "Battery history..." (menu option, on by default)
 int g_chargeLimit = 0;        // "Notify when charged to" 80/85/90%, 0 = off (the default)
@@ -374,6 +382,58 @@ void SaveHidden() {
 
 bool IsHidden(const std::wstring& key) { return g_hidden.count(key) != 0; }
 
+std::wstring Flat(std::wstring s) {
+    for (wchar_t& c : s)
+        if (c == L'\t' || c == L'\r' || c == L'\n') c = L' ';
+    return s;
+}
+
+// key, name, kind, via, last percent. A device still shows after it disconnects or the app restarts.
+void SaveKnown() {
+    std::wstring multi;
+    for (const auto& [k, e] : g_entries) {
+        multi += e.st.key + L"\t" + Flat(e.st.name) + L"\t" + std::to_wstring((int)e.st.kind) + L"\t" + Flat(e.st.via) +
+                 L"\t" + std::to_wstring(e.lastPct);
+        multi.push_back(L'\0');
+    }
+    multi.push_back(L'\0');
+    RegSetKeyValueW(HKEY_CURRENT_USER, kSettingsKey, L"KnownDevices", REG_MULTI_SZ, multi.data(),
+                    (DWORD)(multi.size() * sizeof(wchar_t)));
+}
+
+void LoadKnown() {
+    DWORD size = 0;
+    if (RegGetValueW(HKEY_CURRENT_USER, kSettingsKey, L"KnownDevices", RRF_RT_REG_MULTI_SZ, nullptr, nullptr, &size) != ERROR_SUCCESS || !size)
+        return;
+    std::vector<wchar_t> buf(size / sizeof(wchar_t) + 1, 0);
+    if (RegGetValueW(HKEY_CURRENT_USER, kSettingsKey, L"KnownDevices", RRF_RT_REG_MULTI_SZ, nullptr, buf.data(), &size) != ERROR_SUCCESS)
+        return;
+    for (const wchar_t* p = buf.data(); *p; p += wcslen(p) + 1) {
+        std::wstring line = p, part[5];
+        int n = 0;
+        size_t i = 0;
+        while (n < 5) {
+            size_t j = line.find(L'\t', i);
+            if (j == std::wstring::npos) { part[n++] = line.substr(i); break; }
+            part[n++] = line.substr(i, j - i);
+            i = j + 1;
+        }
+        if (n != 5 || part[0].empty() || part[1].empty()) continue;
+        int kind = _wtoi(part[2].c_str());
+        if (kind < 0 || kind > (int)DeviceKind::Speaker) kind = 0;
+        TrayEntry e;
+        e.uid = StableId(part[0]);
+        e.st.key = part[0];
+        e.st.name = part[1];
+        e.st.kind = (DeviceKind)kind;
+        e.st.via = part[3];
+        e.st.connected = false;
+        e.st.percent = -1;
+        e.lastPct = _wtoi(part[4].c_str());
+        g_entries.emplace(e.st.key, std::move(e));
+    }
+}
+
 // The user's left-to-right order (device keys), stored as a REG_MULTI_SZ. Devices not in it follow
 // in the default order (by type, then name).
 std::vector<std::wstring> g_order;
@@ -471,7 +531,7 @@ bool LoadHideLastKnown() { return LoadBoolSetting(L"HideLastKnownDevices", false
 void SaveHideLastKnown(bool on) { SaveBoolSetting(L"HideLastKnownDevices", on); }
 bool LoadTrayWhenEmpty() { return LoadBoolSetting(L"MoveToTrayWhenEmpty", false); }
 void SaveTrayWhenEmpty(bool on) { SaveBoolSetting(L"MoveToTrayWhenEmpty", on); }
-bool LoadShowDisconnectedDevices() { return LoadBoolSetting(L"ShowDisconnectedDevices", false); }
+bool LoadShowDisconnectedDevices() { return LoadBoolSetting(L"ShowDisconnectedDevices", true); }
 void SaveShowDisconnectedDevices(bool on) { SaveBoolSetting(L"ShowDisconnectedDevices", on); }
 bool LoadDimSleeping() { return LoadBoolSetting(L"DimSleepingDevices", true); }
 void SaveDimSleeping(bool on) { SaveBoolSetting(L"DimSleepingDevices", on); }
@@ -562,23 +622,105 @@ void SavePollSeconds(DWORD seconds) {
     RegSetKeyValueW(HKEY_CURRENT_USER, kSettingsKey, L"PollIntervalSeconds", REG_DWORD, &seconds, sizeof(seconds));
 }
 
-bool AutostartEnabled() {
+DWORD RunHidden(std::wstring cmd) {
+    STARTUPINFOW si{sizeof(si)};
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi))
+        return (DWORD)-1;
+    WaitForSingleObject(pi.hProcess, 5000);
+    DWORD code = 1;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return code;
+}
+
+void ClearRunKey() {
+    HKEY k;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, kRunKey, 0, KEY_SET_VALUE, &k) != ERROR_SUCCESS) return;
+    RegDeleteValueW(k, kRunValue);
+    RegCloseKey(k);
+}
+
+bool LegacyRunEnabled() {
     wchar_t buf[MAX_PATH * 2];
     DWORD sz = sizeof(buf);
-    if (RegGetValueW(HKEY_CURRENT_USER, kRunKey, kRunValue, RRF_RT_REG_SZ, nullptr, buf, &sz) != ERROR_SUCCESS) return false;
+    if (RegGetValueW(HKEY_CURRENT_USER, kRunKey, kRunValue, RRF_RT_REG_SZ, nullptr, buf, &sz) != ERROR_SUCCESS)
+        return false;
     return _wcsicmp(buf, (L"\"" + ExePath() + L"\"").c_str()) == 0;
 }
 
-void SetAutostart(bool on) {
+bool AutostartTaskEnabled() {
+    return RunHidden(L"schtasks /Query /TN \"" + std::wstring(kTaskName) + L"\"") == 0;
+}
+
+void DisableRazerCortexAutostart() {
     HKEY k;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, kRunKey, 0, KEY_SET_VALUE, &k) != ERROR_SUCCESS) return;
-    if (on) {
-        std::wstring v = L"\"" + ExePath() + L"\"";
-        RegSetValueExW(k, kRunValue, 0, REG_SZ, (const BYTE*)v.c_str(), (DWORD)((v.size() + 1) * sizeof(wchar_t)));
-    } else {
-        RegDeleteValueW(k, kRunValue);
-    }
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, kRunKey, 0, KEY_SET_VALUE, &k) != ERROR_SUCCESS) return;
+    RegDeleteValueW(k, kCortexRunValue);
     RegCloseKey(k);
+}
+
+bool AutostartEnabled() { return AutostartTaskEnabled() || LegacyRunEnabled(); }
+
+void SetAutostart(bool on) {
+    ClearRunKey();
+    RunHidden(L"schtasks /Delete /F /TN \"" + std::wstring(kTaskName) + L"\"");
+    if (!on) return;
+    // ONLOGON + HIGHEST starts the elevated exe without a second UAC prompt.
+    std::wstring cmd = L"schtasks /Create /F /TN \"";
+    cmd += kTaskName;
+    cmd += L"\" /SC ONLOGON /RL HIGHEST /TR \"\\\"";
+    cmd += ExePath();
+    cmd += L"\\\"\"";
+    RunHidden(cmd);
+    DisableRazerCortexAutostart();
+}
+
+void SaveHudOptions(const overlay::Options& o) {
+    SaveBoolSetting(L"HudEnabled", o.enabled);
+    SaveBoolSetting(L"HudFps", o.showFps);
+    SaveBoolSetting(L"HudTime", o.showTime);
+    SaveBoolSetting(L"HudPlaytime", o.showPlaytime);
+    SaveBoolSetting(L"HudNet", o.showNet);
+    SaveBoolSetting(L"HudCpu", o.showCpu);
+    SaveBoolSetting(L"HudGpu", o.showGpu);
+    SaveBoolSetting(L"HudRam", o.showRam);
+}
+
+overlay::Options LoadHudOptions() {
+    overlay::Options o;
+    o.enabled = LoadBoolSetting(L"HudEnabled", false);
+    o.showFps = LoadBoolSetting(L"HudFps", true);
+    o.showTime = LoadBoolSetting(L"HudTime", false);
+    o.showPlaytime = LoadBoolSetting(L"HudPlaytime", false);
+    o.showNet = LoadBoolSetting(L"HudNet", true);
+    o.showCpu = LoadBoolSetting(L"HudCpu", true);
+    o.showGpu = LoadBoolSetting(L"HudGpu", true);
+    o.showRam = LoadBoolSetting(L"HudRam", false);
+    return o;
+}
+
+void ApplyHudOptions(overlay::Options o) {
+    overlay::SetOptions(o);
+    SaveHudOptions(o);
+    if (o.enabled) {
+        fps::Start();
+        overlay::SetVisible(true);
+        SetTimer(g_hwnd, TIMER_HUD, 500, nullptr);
+    } else {
+        KillTimer(g_hwnd, TIMER_HUD);
+        overlay::SetVisible(false);
+        fps::Stop();
+    }
+}
+
+void FlipHud(bool overlay::Options::*field) {
+    auto o = overlay::GetOptions();
+    o.*field = !(o.*field);
+    ApplyHudOptions(o);
 }
 
 // ---- icon rendering ---------------------------------------------------------------------------
@@ -756,6 +898,7 @@ std::wstring StatusText(const TrayEntry& e) {
     const auto& s = e.st;
     if (!s.connected) {
         std::wstring off = T(L"off / not connected");
+        if (e.lastPct >= 0) off += L" (" + std::to_wstring(e.lastPct) + L"%)";
         if (e.lastReadingTick) off += L", " + FreshnessText(e);
         return off;
     }
@@ -962,9 +1105,9 @@ void UpdateWidget() {
         WidgetItem it;
         it.kind = e->st.kind;
         bool offline = !e->st.connected;
-        it.percent = offline ? -1 : (e->st.percent >= 0 ? e->st.percent : e->lastPct);
-        if (offline) it.text = L"\u00D7";  // clear status, not a stale percentage
-        else if (e->st.percent >= 0) {
+        it.percent = !offline && e->st.percent >= 0 ? e->st.percent : e->lastPct;
+        if (offline && e->lastPct < 0) it.text = L"\u00D7";  // no saved level
+        else if (!offline && e->st.percent >= 0) {
             // Never present a prediction as a live measurement for asleep, charging or full devices.
             if (g_runtimeWidget && g_recordHistory && !e->st.asleep &&
                 !e->st.charging && !e->st.full)
@@ -1159,13 +1302,27 @@ void OnResults(std::vector<DeviceStatus>& results) {
             ApplyEntry(e);
         }
         if (!seen.count(it->first) && !inGrace) {
-            if (it->second.added) TrayDelete(it->second.uid);
-            if (it->second.icon) DestroyIcon(it->second.icon);
-            it = g_entries.erase(it);
-        } else {
-            ++it;
+            auto& gone = it->second;
+            // The same device is answering on another link (cable, Bluetooth). Drop the stale one.
+            if (liveNames.count(gone.st.name)) {
+                if (gone.added) TrayDelete(gone.uid);
+                if (gone.icon) DestroyIcon(gone.icon);
+                it = g_entries.erase(it);
+                continue;
+            }
+            if (gone.st.connected || gone.st.asleep || gone.st.charging || gone.st.percent >= 0) {
+                gone.st.connected = false;
+                gone.st.percent = -1;
+                gone.st.charging = false;
+                gone.st.asleep = false;
+                gone.st.full = false;
+                gone.st.detail.clear();
+                ApplyEntry(gone);
+            }
         }
+        ++it;
     }
+    SaveKnown();
     Reconcile();  // react to the new device list now, not at the next timer tick
     UpdatePlaceholder();
     UpdateWidget();
@@ -1808,6 +1965,20 @@ HMENU BuildMenu(MenuIcons& icons, MenuContext& ctx) {
                 T(L"Clear all battery history"));
     icons.SetLast(m, 0xE74D);  // Delete
     AppendMenuW(m, MF_STRING, ID_DASHBOARD, T(L"Device dashboard..."));
+    {
+        auto o = overlay::GetOptions();
+        HMENU hud = CreatePopupMenu();
+        AppendMenuW(hud, MF_STRING | (o.enabled ? MF_CHECKED : 0), ID_HUD_TOGGLE, T(L"Show HUD"));
+        AppendMenuW(hud, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(hud, MF_STRING | (o.showFps ? MF_CHECKED : 0), ID_HUD_FPS, L"FPS");
+        AppendMenuW(hud, MF_STRING | (o.showTime ? MF_CHECKED : 0), ID_HUD_TIME, T(L"Clock"));
+        AppendMenuW(hud, MF_STRING | (o.showPlaytime ? MF_CHECKED : 0), ID_HUD_PLAYTIME, T(L"Playtime"));
+        AppendMenuW(hud, MF_STRING | (o.showNet ? MF_CHECKED : 0), ID_HUD_NET, T(L"Network"));
+        AppendMenuW(hud, MF_STRING | (o.showCpu ? MF_CHECKED : 0), ID_HUD_CPU, L"CPU");
+        AppendMenuW(hud, MF_STRING | (o.showGpu ? MF_CHECKED : 0), ID_HUD_GPU, L"GPU");
+        AppendMenuW(hud, MF_STRING | (o.showRam ? MF_CHECKED : 0), ID_HUD_RAM, L"RAM");
+        AppendMenuW(m, MF_POPUP, (UINT_PTR)hud, T(L"Game HUD"));
+    }
     AppendMenuW(m, MF_STRING, ID_REFRESH, T(L"Refresh now"));
     AppendMenuW(m, MF_STRING | (AutostartEnabled() ? MF_CHECKED : 0), ID_AUTOSTART, T(L"Start with Windows"));
     AppendMenuW(m, MF_STRING, ID_REPORT, T(L"Request support for a device..."));
@@ -1915,6 +2086,19 @@ void RunMenuCommand(UINT cmd, const MenuContext& ctx) {
         case ID_UPDATE: updates::Activate(g_hwnd); break;
         case ID_AUTO_UPDATE: updates::ToggleAutomatic(); break;
         case ID_EXIT: DestroyWindow(g_hwnd); break;
+        case ID_HUD_TOGGLE: {
+            auto o = overlay::GetOptions();
+            o.enabled = !o.enabled;
+            ApplyHudOptions(o);
+            break;
+        }
+        case ID_HUD_FPS: FlipHud(&overlay::Options::showFps); break;
+        case ID_HUD_TIME: FlipHud(&overlay::Options::showTime); break;
+        case ID_HUD_PLAYTIME: FlipHud(&overlay::Options::showPlaytime); break;
+        case ID_HUD_NET: FlipHud(&overlay::Options::showNet); break;
+        case ID_HUD_CPU: FlipHud(&overlay::Options::showCpu); break;
+        case ID_HUD_GPU: FlipHud(&overlay::Options::showGpu); break;
+        case ID_HUD_RAM: FlipHud(&overlay::Options::showRam); break;
         default:
             if (cmd >= ID_POSITION_FIRST && cmd < ID_POSITION_FIRST + ARRAYSIZE(POSITION_OFFSETS)) {
                 SetTaskbarOffset(POSITION_OFFSETS[cmd - ID_POSITION_FIRST]);
@@ -1976,6 +2160,8 @@ bool KeepsMenuOpen(UINT id) {
         case ID_STYLE_ICON: case ID_STYLE_COMPACT_PERCENT: case ID_STYLE_COMPACT_BAR: case ID_STYLE_RING: case ID_STYLE_TRAY_ICON: case ID_STYLE_TRAY_PERCENT:
         case ID_MODE_MYFINDER:
         case ID_AUTO_UPDATE:
+        case ID_HUD_TOGGLE: case ID_HUD_FPS: case ID_HUD_TIME: case ID_HUD_PLAYTIME:
+        case ID_HUD_NET: case ID_HUD_CPU: case ID_HUD_GPU: case ID_HUD_RAM:
         case ID_DEFAULT_ALERT_OFF: case ID_RESET_ALERT_OVERRIDES:
             return true;
     }
@@ -2401,9 +2587,17 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 SetEvent(g_refreshEvt);
             }
             if (wp == TIMER_WIDGET) { Reconcile(); updates::Tick(h); }
+            if (wp == TIMER_HUD) overlay::Tick();
             if (wp == TIMER_ALERT_ICON) {
                 KillTimer(h, TIMER_ALERT_ICON);
                 if (g_alertIconAdded) { TrayDelete(ALERT_ICON_ID); g_alertIconAdded = false; }
+            }
+            return 0;
+        case WM_HOTKEY:
+            if (wp == HOTKEY_HUD) {
+                auto o = overlay::GetOptions();
+                o.enabled = !o.enabled;
+                ApplyHudOptions(o);
             }
             return 0;
         case WM_SETTINGCHANGE:
@@ -2418,6 +2612,10 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             KillTimer(h, TIMER_RESUME);
             KillTimer(h, TIMER_WIDGET);
             KillTimer(h, TIMER_ALERT_ICON);
+            KillTimer(h, TIMER_HUD);
+            UnregisterHotKey(h, HOTKEY_HUD);
+            overlay::Destroy();
+            metrics::Shutdown();
             if (g_alertIconAdded) { TrayDelete(ALERT_ICON_ID); g_alertIconAdded = false; }
             widget::Destroy();
             dashboard::Close();
@@ -2634,6 +2832,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdLine, int) {
     if (cmdLine && wcsstr(cmdLine, L"--list")) return ListToConsole(false);
     if (cmdLine && wcsstr(cmdLine, L"--text")) return ListToConsole(false, true);
     if (cmdLine && wcsstr(cmdLine, L"--dump")) return ListToConsole(true);
+    if (cmdLine && wcsstr(cmdLine, L"--fps-broker")) return fps::RunBroker();
     if (cmdLine && wcsstr(cmdLine, L"--report")) {  // the "Request support for a device" window on its own
         i18n::Init();
         report::Show(inst, nullptr);
@@ -2737,12 +2936,17 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdLine, int) {
     g_widgetMonitor = LoadWidgetMonitor();
     widget::SetMonitorChoice(g_widgetMonitor);
     LoadHidden();
+    LoadKnown();
     LoadOrder();
     LoadAliases();
     LoadAlertThresholds();
     battery_history::Initialize(g_demo);
     battery_history::SetDashboardOpener(OpenDashboard);
     battery_intelligence::Initialize(g_demo);
+    metrics::Init();
+    overlay::Create(inst, g_hwnd);
+    RegisterHotKey(g_hwnd, HOTKEY_HUD, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, 'Q');
+    ApplyHudOptions(LoadHudOptions());
     Reconcile();
     UpdatePlaceholder();  // something to click on until the first poll finishes
     SetTimer(g_hwnd, TIMER_WIDGET, 1000, nullptr);
