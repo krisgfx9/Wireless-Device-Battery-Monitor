@@ -144,6 +144,7 @@ const XentaModel kXentaModels[] = {
     { 0x24, L"Attack Shark V6", false },
     { 0x08, L"Attack Shark X8 Pro", false },
     { 0x10, L"Attack Shark X6 / R1", true },  // level reported in tens (0-10)
+    { 0xB3, L"Press Play Atlas", true }, // level reported in tens (0-10)
 };
 
 struct XentaListener {
