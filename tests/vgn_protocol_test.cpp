@@ -166,6 +166,14 @@ int main() {
         assert(r.answered && r.percent == 45);
     }
 
+    // ---- Beiying feature, request echoed (Redragon K707 on its cable): level at +7 -----------
+    {
+        // Captured: [06] 87 00 00 01 00 02 00 [3F] [10] -- the request, then level 63 and the cable state.
+        std::vector<std::uint8_t> reply = Pad({ 0x06, 0x87, 0x00, 0x00, 0x01, 0x00, 0x02, 0x00, 0x3F, 0x10 }, 521);
+        Reading r = DecodeBeiyingFeature(reply.data(), reply.size(), 6);
+        assert(r.answered && r.percent == 63 && r.wired && r.charging);
+    }
+
     // ---- Beiying output (dongle): 19-byte frame, level at +4 ------------------------------
     {
         std::vector<std::uint8_t> reply(19, 0);

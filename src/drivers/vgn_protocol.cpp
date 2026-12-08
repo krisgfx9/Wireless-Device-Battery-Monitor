@@ -317,7 +317,19 @@ Reading DecodeBeiyingFeature(const uint8_t* reply, size_t size, uint8_t /*report
     static const uint8_t ids[] = { 6, 9 };
     size_t off = StartsWithReportId(reply, size, ids, sizeof(ids)) ? 1 : 0;
     if (!reply || size < off + 9) return r;
-    // A feature report has no command echo at [0]: the level is simply at +8.
+    // Some keyboards with the id 258A:010C (a Redragon K707 on its cable) echo the 7-byte GetBattery(135) request
+    // first and put [level][state] after it: the level at +7, then 0x10 while on the cable. Read at +8,
+    // that state byte showed as a constant 16%.
+    if (reply[off] == 135) {
+        int level = reply[off + 7];
+        if (!Plausible(level)) return r;
+        r.answered = true;
+        r.percent = level;
+        r.wired = (reply[off + 8] & 0x10) != 0;
+        r.charging = r.wired;
+        return r;
+    }
+    // The V87Pro has no command echo at [0]: the level is simply at +8.
     int level = reply[off + 8];
     if (!Plausible(level)) return r;
     r.answered = true;
