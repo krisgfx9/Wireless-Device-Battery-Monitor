@@ -1,6 +1,7 @@
 // BatteryHub - tray app showing the battery level of wireless mice, headsets and Bluetooth devices.
 #include <windows.h>
 #include <shellapi.h>
+#include <commctrl.h>
 #include <commdlg.h>
 #include <dbt.h>
 #include <initguid.h>
@@ -71,6 +72,7 @@ constexpr UINT WM_WIDGET_CLICK = WM_APP + 3;
 constexpr UINT WM_DEVICE_EVENT = WM_APP + 4;  // lParam: ms to wait before polling (PR #535)
 constexpr UINT WM_MIC_STATE = WM_APP + 5;     // default microphone muted/unmuted; wParam 1: the device changed
 constexpr UINT WM_IDLE_DISCONNECTED = WM_APP + 6;  // lParam: new IdleNotice (a controller was disconnected)
+constexpr UINT WM_G435_SETUP = WM_APP + 7;
 constexpr UINT WM_HSC_RESULT = WM_APP + 40;   // a headset setting finished; lParam: hsc::ApplyResult* (deleted here)
 constexpr UINT_PTR TIMER_DEBOUNCE = 1;
 constexpr UINT_PTR TIMER_WIDGET = 2;
@@ -122,7 +124,7 @@ enum DeviceCmd : UINT {
     DEV_COLOR_AUTO = 24, DEV_COLOR_FIRST,                // DEV_COLOR_FIRST + 0..7: kIconColors
     DEV_COLOR_CUSTOM = DEV_COLOR_FIRST + 8,
     DEV_WARN_FIRST = 40,                                 // DEV_WARN_FIRST + 0..6: kWarnLevels
-    DEV_SEPARATE = 48, DEV_MONITOR = 49, DEV_NO_IDLE = 50,
+    DEV_SEPARATE = 48, DEV_MONITOR = 49, DEV_NO_IDLE = 50, DEV_G435_READ_DURING_AUDIO = 51,
     DEV_JOIN_FIRST = 64,                                 // DEV_JOIN_FIRST + 0..63: another device to join with
     DEV_STRIDE = 128
 };
@@ -2069,6 +2071,52 @@ void PrefsChanged() {
     UpdateWidget();
 }
 
+device_prefs::G435SetupPrompt g_g435Setup;
+
+void ShowG435Setup(HWND owner) {
+    using device_prefs::G435Monitoring;
+    if (device_prefs::GetG435Monitoring() != G435Monitoring::Unset) {
+        g_g435Setup.Complete(G435Monitoring::Unset);
+        return;
+    }
+    constexpr int continuous = 100, quiet = 101;
+    const std::wstring title = T(L"Logitech G435 detected");
+    const std::wstring content = T(L"Battery reads may briefly interrupt this headset's audio. "
+                                   L"Choose how you want to monitor its battery.");
+    const std::wstring continuousLabel = T(L"Continuous monitoring (recommended)\n"
+                                           L"Read the battery even while audio is in use.");
+    const std::wstring quietLabel = T(L"Monitoring without interruptions\n"
+                                      L"Wait for a pause in the audio before reading the battery.");
+    const std::wstring footer = T(L"You can change this preference later in the device menu.");
+    const std::wstring confirm = T(L"Confirm");
+    const TASKDIALOG_BUTTON choices[] = { { continuous, continuousLabel.c_str() }, { quiet, quietLabel.c_str() } };
+    const TASKDIALOG_BUTTON button{ IDOK, confirm.c_str() };
+
+    TASKDIALOGCONFIG config{ sizeof(config) };
+    config.hwndParent = IsWindowVisible(owner) && IsWindowEnabled(owner) ? owner : nullptr;
+    config.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION | (i18n::Rtl() ? TDF_RTL_LAYOUT : 0);
+    config.pszWindowTitle = title.c_str();
+    config.pszContent = content.c_str();
+    config.cButtons = 1;
+    config.pButtons = &button;
+    config.nDefaultButton = IDOK;
+    config.cRadioButtons = ARRAYSIZE(choices);
+    config.pRadioButtons = choices;
+    config.nDefaultRadioButton = continuous;
+    config.pszFooter = footer.c_str();
+
+    int clicked = IDCANCEL, selected = 0;
+    G435Monitoring choice = G435Monitoring::Unset;
+    if (SUCCEEDED(TaskDialogIndirect(&config, &clicked, &selected, nullptr)) && clicked == IDOK && IsWindow(owner)) {
+        if (selected == continuous) choice = G435Monitoring::Continuous;
+        else if (selected == quiet) choice = G435Monitoring::Quiet;
+    }
+    if (g_g435Setup.Complete(choice)) {
+        g_prefsDirty = true;
+        SavePrefsIfDirty();
+    }
+}
+
 // --trace: a free-form line in the trace log (any thread).
 void TraceText(const std::wstring& text) {
     if (!g_trace) return;
@@ -2490,6 +2538,9 @@ HMENU BuildMenu(MenuIcons& icons, MenuContext& ctx) {
         icons.SetLast(sub, 0xE81C);  // History
         AppendMenuW(sub, MF_STRING, base + DEV_DASHBOARD, T(L"View in dashboard..."));
         icons.SetLast(sub, 0xF246);  // ViewDashboard
+        if (device_prefs::IsG435AcbDevice(k))
+            AppendMenuW(sub, MF_STRING | (device_prefs::G435ReadDuringAudio() ? MF_CHECKED : 0),
+                        base + DEV_G435_READ_DURING_AUDIO, T(L"Read battery during audio"));
         hscFor.push_back(keys.size() < HSC_MAX_DEVICES ? HeadsetControlFor(*e, hscDevices) : nullptr);
         if (hscFor.back()) AppendHeadsetSettings(sub, k, *hscFor.back(), ID_HSC_FIRST + (UINT)keys.size() * headset_settings::kSlotCount);
         AppendMenuW(sub, MF_SEPARATOR, 0, nullptr);
@@ -3049,6 +3100,15 @@ void RunMenuCommand(UINT cmd, const MenuContext& ctx) {
                 switch ((cmd - ID_DEVICE_FIRST) % DEV_STRIDE) {
                     case DEV_BATTERY_ONLY: SetBatteryOnly(key, !device_prefs::BatteryOnly(key)); break;
                     case DEV_NO_IDLE: ToggleNoIdleDisconnect(key); break;
+                    case DEV_G435_READ_DURING_AUDIO: {
+                        if (!device_prefs::IsG435AcbDevice(key)) break;
+                        const bool enabled = !device_prefs::G435ReadDuringAudio();
+                        if (enabled && !Confirm(T(L"Battery reads may briefly interrupt audio playback and the microphone. "
+                                                  L"Enable reads during audio?"))) break;
+                        device_prefs::SetG435ReadDuringAudio(enabled);
+                        PrefsChanged();
+                        break;
+                    }
                     case DEV_RESET_MEASUREMENTS: ResetMeasurements(key); break;
                     case DEV_DELETE: DeleteDevice(key); break;
                     case DEV_ICON_FILE: ChooseDeviceIcon(key); break;
@@ -3364,8 +3424,10 @@ void RequestMonitor(refresh_policy::Mode mode, std::set<std::wstring> keys) {
 std::vector<DeviceStatus> PollWithRetry() {
     std::vector<DeviceStatus> first = PollAllDevices();
     bool incomplete = first.empty();
+    // The 0ACB driver keeps its entry visible during audio deferrals and schedules its own retries.
     for (const auto& s : first)
-        if (s.connected && !s.asleep && s.percent < 0 && s.levelText.empty()) incomplete = true;
+        if (s.connected && !s.asleep && s.percent < 0 && s.levelText.empty() && !device_prefs::IsG435AcbDevice(s.key))
+            incomplete = true;
     long known = g_lastCount.load();
     if (known > 0 && (long)first.size() < known) incomplete = true;
     if (!incomplete || (first.empty() && known == 0)) {
@@ -3443,11 +3505,17 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
         case WM_RESULTS: {
             auto* v = reinterpret_cast<std::vector<DeviceStatus>*>(lp);
+            // Check the receiver's own key before OnResults merges any joined connections.
+            const bool offerG435Setup = !g_demo && std::any_of(v->begin(), v->end(), [](const DeviceStatus& device) {
+                return g_g435Setup.TryOffer(device.key);
+            });
             OnResults(*v);
             delete v;
             UpdateIdleTargets();
+            if (offerG435Setup) PostMessageW(h, WM_G435_SETUP, 0, 0);
             return 0;
         }
+        case WM_G435_SETUP: ShowG435Setup(h); return 0;
         case WM_IDLE_DISCONNECTED: {
             auto* n = reinterpret_cast<IdleNotice*>(lp);
             auto it = g_entries.find(n->key);
