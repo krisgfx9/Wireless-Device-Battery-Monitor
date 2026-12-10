@@ -44,4 +44,22 @@ inline bool BatteryOnly(const std::wstring& key) {
     return p && p->batteryOnly;
 }
 
+enum class G435Monitoring { Unset, Quiet, Continuous };
+bool IsG435AcbDevice(const std::wstring& key);
+// The polling thread reads only the atomic monitoring choice.
+G435Monitoring GetG435Monitoring();
+bool G435ReadDuringAudio();
+void SetG435ReadDuringAudio(bool enabled);
+
+// One setup offer per app session, including while the dialog is open and after dismissal.
+class G435SetupPrompt {
+public:
+    bool TryOffer(const std::wstring& key);
+    bool Complete(G435Monitoring choice);
+
+private:
+    enum class State { Available, Offered, Finished };
+    State state_ = State::Available;
+};
+
 }  // namespace device_prefs
