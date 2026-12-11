@@ -66,7 +66,8 @@ int main() {
         {0x362D, 0xD028},
         {0x362D, 0xD030},
         {0x362D, 0xD101},
-        {0x342D, 0xE49F}}) {
+        {0x342D, 0xE49F},
+        {0x36B0, 0x3002}}) {
         int iface = (id.first == 0x05AC || id.first == 0x0C45) ? 3 :
                     (id.first == 0x342D && id.second == 0xE489) ? 2 : 1;
         auto ctx = Poll(Collection(id.first, id.second, iface), {{0x20, 1, 0, 73}});
@@ -198,5 +199,5 @@ int main() {
     assert(pollFlow({lf2(50, 1)}).out.empty() && opens == 0);
     pollFlow({}, false);  // receiver unplugged: the next one is asked again
     assert(pollFlow({lf2(50, 1)}).out.size() == 1);
-    puts("SONiX driver tests passed (21 receiver IDs, RSQ and Galaxy100 interface filtering, Lofree Flow 2 LF2-v1, AJAZZ GET_DEVICE_INFO)");
+    puts("SONiX driver tests passed (22 receiver IDs, RSQ and Galaxy100 interface filtering, Lofree Flow 2 LF2-v1, AJAZZ GET_DEVICE_INFO)");
 }
