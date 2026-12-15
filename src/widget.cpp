@@ -1,3 +1,6 @@
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include "widget.h"
 
 #include <cctype>
@@ -9,7 +12,10 @@
 
 #include "i18n.h"
 #include "icon_image.h"
+#include "ui_motion.h"
 
+#include <cstdint>
+#include <map>
 #include <uiautomation.h>
 #include <algorithm>
 #include <climits>
@@ -26,7 +32,10 @@ namespace {
 HWND g_wnd, g_taskbar, g_notify, g_rebar;
 bool g_chartOn = true;  // the hover card's 24-hour chart (menu option)
 UINT g_clickMsg, g_hoverMsg;
-bool g_light, g_hover;
+bool g_light;
+ui_motion::Tween g_hoverAnim;
+std::uint64_t g_layoutVersion = 1;
+void InvalidateLayoutCache() { ++g_layoutVersion; }
 bool g_background;  // opaque rounded plate behind the text, for transparent / restyled taskbars
 bool g_showPercentSign = true;  // '%' after numeric levels (menu option, PR #1386)
 widget::Style g_style = widget::Style::Icon;  // icon + %, compact (icon above %, PR #525) or ring (PR #110)
@@ -94,7 +103,7 @@ ULONGLONG g_lastValidFinderPlacement = 0;
 // left of its taskbar's clock. The primary strip above is unchanged, and with one monitor none exist.
 struct Mirror {
     HWND bar = nullptr, wnd = nullptr;
-    bool hover = false;
+    ui_motion::Tween hoverAnim;
     bool painted = false;
     SIZE size{};
     int dpi = 0;
@@ -793,6 +802,21 @@ struct Canvas {
         int ob = c.b * a / 255 + db * inv / 255;
         px[y * w + x] = ((DWORD)oa << 24) | ((DWORD)orr << 16) | ((DWORD)og << 8) | (DWORD)ob;
     }
+    void BlendPremul(int x, int y, DWORD src) {
+        if (x < 0 || y < 0 || x >= w || y >= h) return;
+        int a = (int)(src >> 24);
+        if (!a) return;
+        if (a == 255) { px[(size_t)y * w + x] = src; return; }
+        DWORD d = px[(size_t)y * w + x];
+        int inv = 255 - a;
+        int sr = (src >> 16) & 255, sg = (src >> 8) & 255, sb = src & 255;
+        int da = d >> 24, dr = (d >> 16) & 255, dg = (d >> 8) & 255, db = d & 255;
+        int oa = std::min(255, a + da * inv / 255);
+        int orr = std::min(255, sr + dr * inv / 255);
+        int og = std::min(255, sg + dg * inv / 255);
+        int ob = std::min(255, sb + db * inv / 255);
+        px[(size_t)y * w + x] = ((DWORD)oa << 24) | ((DWORD)orr << 16) | ((DWORD)og << 8) | (DWORD)ob;
+    }
     // rowsFrom / rowsTo: only those rows of the mask (the charging fill animation draws part of an icon).
     void Draw(const Mask& m, int x, int y, Rgb c, int alpha, int rowsTo = -1, int rowsFrom = 0) {
         if (rowsTo < 0 || rowsTo > m.h) rowsTo = m.h;
@@ -800,6 +824,31 @@ struct Canvas {
             for (int i = 0; i < m.w; i++) Blend(x + i, y + j, c, m.a[j * m.w + i] * alpha / 255);
     }
 };
+
+double RoundCover(int x, int y, int x0, int y0, int w, int h, int r) {
+    if (x < x0 || y < y0 || x >= x0 + w || y >= y0 + h) return 0.0;
+    double dx = x < x0 + r ? x0 + r - (x + 0.5) : (x >= x0 + w - r ? (x + 0.5) - (x0 + w - r) : 0.0);
+    double dy = y < y0 + r ? y0 + r - (y + 0.5) : (y >= y0 + h - r ? (y + 0.5) - (y0 + h - r) : 0.0);
+    if (dx <= 0 || dy <= 0) return 1.0;
+    return std::min(1.0, std::max(0.0, r - std::sqrt(dx * dx + dy * dy) + 0.5));
+}
+
+void FillRound(Canvas& cv, int x0, int y0, int w, int h, int r, Rgb c, int alpha) {
+    for (int y = std::max(0, y0); y < std::min(cv.h, y0 + h); y++)
+        for (int x = std::max(0, x0); x < std::min(cv.w, x0 + w); x++) {
+            double cover = RoundCover(x, y, x0, y0, w, h, r);
+            if (cover > 0) cv.Blend(x, y, c, (int)std::lround(alpha * cover));
+        }
+}
+
+void StrokeRound(Canvas& cv, int x0, int y0, int w, int h, int r, Rgb c, int alpha) {
+    for (int y = std::max(0, y0); y < std::min(cv.h, y0 + h); y++)
+        for (int x = std::max(0, x0); x < std::min(cv.w, x0 + w); x++) {
+            double outer = RoundCover(x, y, x0, y0, w, h, r);
+            double inner = RoundCover(x, y, x0 + 1, y0 + 1, w - 2, h - 2, std::max(0, r - 1));
+            if (outer > inner) cv.Blend(x, y, c, (int)std::lround(alpha * (outer - inner)));
+        }
+}
 
 // Soft glow around a glyph, like a lit RGB device: the coverage mask padded by r pixels, box-blurred
 // twice and brightened so a thin icon outline still gives a visible glow.
@@ -1278,89 +1327,53 @@ std::vector<Piece> Layout(int barW, int barH, int& width, int& height, const std
 // mirror keeps its own. Neighbouring areas meet halfway between devices, so there is no dead gap.
 std::vector<RECT> g_itemRects;
 
-// Draws the strip for one window: the primary one or a mirror on a secondary taskbar.
-// Returns true only when the layered surface was updated with a valid non-empty size.
-bool PaintStrip(HWND wnd, HWND taskbar, bool hover, SIZE& size, std::vector<RECT>& itemRects) {
-    if (!wnd || !taskbar || !IsWindow(wnd) || !IsWindow(taskbar)) return false;
-    RECT bar{};
-    if (!GetClientRect(taskbar, &bar)) return false;
+struct StripCache {
+    std::uint64_t version = 0;
+    int barW = 0, barH = 0, dpi = 0;
+    std::wstring monitorId;
     int W = 0, H = 0;
-    bool perMonitor = false;  // the monitor id is only looked up when some device is hidden on some monitor
-    for (const auto& it : g_items) perMonitor |= !it.hiddenOn.empty();
-    auto pieces = Layout(bar.right - bar.left, bar.bottom - bar.top, W, H, perMonitor ? MonitorId(taskbar) : std::wstring());
-    if (W <= 0 || H <= 0) return false;
-    Canvas cv(W, H);
+    std::vector<Piece> pieces;
+    std::vector<int> xs, ys;
+    std::vector<RECT> itemRects;
+    std::vector<DWORD> fgPx;
+    bool hasChargingAnim = false;
+    bool valid = false;
+};
+std::map<HWND, StripCache> g_stripCaches;
 
-    // Nearly transparent background so the whole strip receives mouse input,
-    // plus a rounded hover highlight like the system tray icons have.
-    DWORD clear = 0x01000000;
-    if (wnd == g_wnd && g_fill)  // bottom place on a vertical taskbar: continue the taskbar's colour
-        clear = 0xFF000000 | ((DWORD)GetRValue(g_fillColor) << 16) | ((DWORD)GetGValue(g_fillColor) << 8) |
-                GetBValue(g_fillColor);
-    // MyFinder needs alpha 0: even nearly transparent fills cause blur flashes there; the composited
-    // window still takes clicks on transparent pixels.
-    if (g_myFinder && wnd == g_wnd) clear = 0;
-    for (auto& p : cv.px) p = clear;
-    auto roundRect = [&](int inset, int r, Rgb c, int a) {
-        for (int y = inset; y < H - inset; y++)
-            for (int x = 0; x < W; x++) {
-                int dx = x < r ? r - x : (x >= W - r ? x - (W - r - 1) : 0);
-                int dy = y < inset + r ? inset + r - y : (y >= H - inset - r ? y - (H - inset - r - 1) : 0);
-                if (dx * dx + dy * dy <= r * r) cv.Blend(x, y, c, a);
-            }
-    };
-    // Optional plate in the taskbar's own colours: keeps the text readable when a taskbar theme
-    // (e.g. Windhawk's Taskbar Styler) makes the bar transparent over the wallpaper.
-    Rgb barColor = g_light ? Rgb{ 243, 243, 243 } : Rgb{ 32, 32, 32 };
-    if (g_background && !g_myFinder) roundRect(Px(4), Px(6), barColor, 240);
-    if (hover && !g_myFinder) roundRect(Px(4), Px(4), g_light ? Rgb{ 0, 0, 0 } : Rgb{ 255, 255, 255 }, g_light ? 20 : 26);
-
-    int x = Px(8);
-    Rgb track = g_light ? Rgb{ 0, 0, 0 } : Rgb{ 255, 255, 255 };
-    // "Height on the taskbar": the content moves up or down inside the full-height strip (horizontal bars only).
-    const bool verticalBar = bar.bottom - bar.top > bar.right - bar.left;
-    const int shift = verticalBar ? 0 : std::clamp(Px(g_heightOffset), -H / 3, H / 3);
-    std::vector<int> xs(pieces.size()), ys(pieces.size());
+void DrawStripPieces(Canvas& cv, const std::vector<Piece>& pieces, const std::vector<int>& xs, const std::vector<int>& ys,
+                     Rgb barColor, Rgb track, int h, bool withBarsAndHalos) {
     for (size_t i = 0; i < pieces.size(); i++) {
         const Piece& p = pieces[i];
-        if (p.anchor < 0) {
-            bool fixed = p.px != INT_MIN;  // stacked / vertical layout: Layout() placed it
-            xs[i] = fixed ? p.px : x;
-            ys[i] = (fixed ? p.py : (H - p.m.h) / 2) + shift;
-            if (p.haloR) cv.Draw(p.halo, xs[i] - p.haloR, ys[i] - p.haloR, p.color, p.haloAlpha * p.alpha / 255);
-            if (p.barPct >= 0) {
-                // The bar spans the text's width, like Synapse's battery bar; in the row layout text and bar
-                // are centred together.
-                int bh = std::max(2, Px(2)), gap = Px(3);
-                if (!fixed) ys[i] = (H - (p.m.h + gap + bh)) / 2 + shift;
-                int by = ys[i] + p.m.h + gap;
-                int fill = std::max(p.barPct > 0 ? 1 : 0, (p.barPct * p.m.w + 50) / 100);
-                for (int yy = by; yy < by + bh; yy++)
-                    for (int xx = 0; xx < p.m.w; xx++)
-                        cv.Blend(xs[i] + xx, yy, xx < fill ? p.barColor : track, xx < fill ? p.alpha : 45 * p.alpha / 255);
+        if (withBarsAndHalos) {
+            if (p.anchor < 0) {
+                if (p.haloR) cv.Draw(p.halo, xs[i] - p.haloR, ys[i] - p.haloR, p.color, p.haloAlpha * p.alpha / 255);
+                if (p.barPct >= 0) {
+                    int bh = std::max(2, Px(2)), gap = Px(3);
+                    int by = ys[i] + p.m.h + gap;
+                    int fill = std::max(p.barPct > 0 ? 1 : 0, (p.barPct * p.m.w + 50) / 100);
+                    for (int yy = by; yy < by + bh; yy++)
+                        for (int xx = 0; xx < p.m.w; xx++)
+                            cv.Blend(xs[i] + xx, yy, xx < fill ? p.barColor : track, xx < fill ? p.alpha : 45 * p.alpha / 255);
+                }
+            } else if (p.haloR) {
+                cv.Draw(p.halo, xs[i] - p.haloR, ys[i] - p.haloR, p.color, p.haloAlpha * p.alpha / 255);
+            } else {
+                for (int oy = -1; oy <= 1; oy++)
+                    for (int ox = -1; ox <= 1; ox++)
+                        if (ox || oy) cv.Draw(p.m, xs[i] + ox, ys[i] + oy, barColor, 255);
             }
-            if (!fixed) x += p.m.w + p.gapAfter;
-        } else if (p.haloR) {  // ring style's icon inside its ring, with the brand glow
-            xs[i] = xs[p.anchor] + p.bx;
-            ys[i] = ys[p.anchor] + p.by;
-            cv.Draw(p.halo, xs[i] - p.haloR, ys[i] - p.haloR, p.color, p.haloAlpha * p.alpha / 255);
-        } else {  // caption: one-pixel outline in the taskbar's colour so it reads over the icon's lines
-            xs[i] = xs[p.anchor] + p.bx;
-            ys[i] = ys[p.anchor] + p.by;
-            for (int oy = -1; oy <= 1; oy++)
-                for (int ox = -1; ox <= 1; ox++)
-                    if (ox || oy) cv.Draw(p.m, xs[i] + ox, ys[i] + oy, barColor, 255);
         }
         if (p.charging) {
-            // Green fills the icon bottom to top, then drains from the bottom: a 2.4 s loop that ignores the
-            // level (the percentage and bar show that). The empty part stays in the normal colour, a bit dimmer.
             Rgb green = g_light ? Rgb{ 0, 160, 40 } : Rgb{ 30, 230, 80 };
-            double t = (GetTickCount64() % 2400) / 2400.0;
-            int head = t < 0.5 ? (int)(p.m.h * t * 2) : p.m.h;
-            int tail = t < 0.5 ? 0 : (int)(p.m.h * (t - 0.5) * 2);
+            double t = (GetTickCount64() % 2200) / 2200.0;
+            double up = t < 0.5 ? ui_motion::EaseSettle(t * 2.0) : 1.0;
+            double clear = t < 0.5 ? 0.0 : ui_motion::EaseSettle((t - 0.5) * 2.0);
+            int head = (int)std::lround(p.m.h * up);
+            int tail = (int)std::lround(p.m.h * clear);
             cv.Draw(p.m, xs[i], ys[i], p.color, p.alpha * 80 / 100);
-            cv.Draw(p.m, xs[i], ys[i], green, p.alpha, p.m.h - tail, p.m.h - head);
-        } else if (!p.rgba.empty()) {  // a device's own icon, in its own colours
+            if (head > tail) cv.Draw(p.m, xs[i], ys[i], green, p.alpha, p.m.h - tail, p.m.h - head);
+        } else if (!p.rgba.empty()) {
             for (int yy = 0; yy < p.m.h; yy++)
                 for (int xx = 0; xx < p.m.w; xx++) {
                     DWORD c = p.rgba[(size_t)yy * p.m.w + xx];
@@ -1370,49 +1383,144 @@ bool PaintStrip(HWND wnd, HWND taskbar, bool hover, SIZE& size, std::vector<RECT
             cv.Draw(p.m, xs[i], ys[i], p.color, p.alpha);
         }
     }
+    (void)h;
+}
 
-    // Where each device sits, for the hover card: the span of its pieces, widened to meet its neighbours.
-    itemRects.assign(g_items.size(), RECT{ INT_MAX, INT_MAX, INT_MIN, INT_MIN });
-    for (size_t i = 0; i < pieces.size(); i++) {
-        int k = pieces[i].item;
-        if (k < 0 || k >= (int)itemRects.size()) continue;
-        RECT& r = itemRects[k];
-        r.left = std::min(r.left, (LONG)xs[i]);
-        r.top = std::min(r.top, (LONG)ys[i]);
-        r.right = std::max(r.right, (LONG)(xs[i] + pieces[i].m.w));
-        r.bottom = std::max(r.bottom, (LONG)(ys[i] + pieces[i].m.h));
-    }
-    // Devices not drawn on this taskbar (hidden on its monitor) have an empty area and are skipped here.
-    int prev = -1;
-    for (size_t k = 0; k < itemRects.size(); k++) {
-        RECT& r = itemRects[k];
-        if (r.left > r.right) { r = RECT{}; continue; }
-        if (g_vertical) {  // devices one under the other: full width, split the height
-            r.left = 0;
-            r.right = W;
-            r.top = prev < 0 ? 0 : (itemRects[prev].bottom + r.top) / 2;
+// Draws the strip for one window: the primary one or a mirror on a secondary taskbar.
+// Returns true only when the layered surface was updated with a valid non-empty size.
+bool PaintStrip(HWND wnd, HWND taskbar, double hoverLevel, SIZE& size, std::vector<RECT>& itemRects, StripCache* cache) {
+    if (!wnd || !taskbar || !IsWindow(wnd) || !IsWindow(taskbar)) return false;
+    RECT bar{};
+    if (!GetClientRect(taskbar, &bar)) return false;
+    const int barW = bar.right - bar.left, barH = bar.bottom - bar.top;
+    const int dpi = Dpi();
+    bool perMonitor = false;  // the monitor id is only looked up when some device is hidden on some monitor
+    for (const auto& it : g_items) perMonitor |= !it.hiddenOn.empty();
+    const std::wstring monitorId = perMonitor ? MonitorId(taskbar) : std::wstring();
+
+    Rgb barColor = g_light ? Rgb{ 243, 243, 243 } : Rgb{ 32, 32, 32 };
+    Rgb track = g_light ? Rgb{ 0, 0, 0 } : Rgb{ 255, 255, 255 };
+
+    StripCache localCache;
+    StripCache* sc = cache ? cache : &localCache;
+    if (!sc->valid || sc->version != g_layoutVersion || sc->barW != barW || sc->barH != barH ||
+        sc->dpi != dpi || sc->monitorId != monitorId) {
+        int W = 0, H = 0;
+        auto pieces = Layout(barW, barH, W, H, monitorId);
+        if (W <= 0 || H <= 0) return false;
+        const bool verticalBar = barH > barW;
+        const int shift = verticalBar ? 0 : std::clamp(Px(g_heightOffset), -H / 3, H / 3);
+        int x = Px(8);
+        std::vector<int> xs(pieces.size()), ys(pieces.size());
+        bool anyCharging = false;
+        for (size_t i = 0; i < pieces.size(); i++) {
+            const Piece& p = pieces[i];
+            anyCharging |= p.charging;
+            if (p.anchor < 0) {
+                bool fixed = p.px != INT_MIN;
+                xs[i] = fixed ? p.px : x;
+                ys[i] = (fixed ? p.py : (H - p.m.h) / 2) + shift;
+                if (p.barPct >= 0 && !fixed) {
+                    int bh = std::max(2, Px(2)), gap = Px(3);
+                    ys[i] = (H - (p.m.h + gap + bh)) / 2 + shift;
+                }
+                if (!fixed) x += p.m.w + p.gapAfter;
+            } else {
+                xs[i] = xs[p.anchor] + p.bx;
+                ys[i] = ys[p.anchor] + p.by;
+            }
+        }
+        std::vector<RECT> rects(g_items.size(), RECT{ INT_MAX, INT_MAX, INT_MIN, INT_MIN });
+        for (size_t i = 0; i < pieces.size(); i++) {
+            int k = pieces[i].item;
+            if (k < 0 || k >= (int)rects.size()) continue;
+            RECT& r = rects[k];
+            r.left = std::min(r.left, (LONG)xs[i]);
+            r.top = std::min(r.top, (LONG)ys[i]);
+            r.right = std::max(r.right, (LONG)(xs[i] + pieces[i].m.w));
+            r.bottom = std::max(r.bottom, (LONG)(ys[i] + pieces[i].m.h));
+        }
+        int prev = -1;
+        for (size_t k = 0; k < rects.size(); k++) {
+            RECT& r = rects[k];
+            if (r.left > r.right) { r = RECT{}; continue; }
+            if (g_vertical) {
+                r.left = 0;
+                r.right = W;
+                r.top = prev < 0 ? 0 : (rects[prev].bottom + r.top) / 2;
+            } else {
+                r.top = 0;
+                r.bottom = H;
+                r.left = prev < 0 ? 0 : (rects[prev].right + r.left) / 2;
+            }
+            prev = (int)k;
+        }
+        int next = -1;
+        for (size_t k = rects.size(); k-- > 0;) {
+            if (IsRectEmpty(&rects[k])) continue;
+            if (next >= 0) {
+                if (g_vertical) rects[k].bottom = rects[next].top;
+                else rects[k].right = rects[next].left;
+            }
+            next = (int)k;
+        }
+        int lastArea = -1;
+        for (size_t k = 0; k < rects.size(); k++)
+            if (!IsRectEmpty(&rects[k])) lastArea = (int)k;
+        if (lastArea >= 0) {
+            if (g_vertical) rects[lastArea].bottom = H;
+            else rects[lastArea].right = W;
+        }
+
+        sc->version = g_layoutVersion;
+        sc->barW = barW;
+        sc->barH = barH;
+        sc->dpi = dpi;
+        sc->monitorId = monitorId;
+        sc->W = W;
+        sc->H = H;
+        sc->pieces = std::move(pieces);
+        sc->xs = std::move(xs);
+        sc->ys = std::move(ys);
+        sc->itemRects = std::move(rects);
+        sc->hasChargingAnim = anyCharging;
+        if (!anyCharging) {
+            Canvas fg(W, H);
+            DrawStripPieces(fg, sc->pieces, sc->xs, sc->ys, barColor, track, H, true);
+            sc->fgPx = std::move(fg.px);
         } else {
-            r.top = 0;
-            r.bottom = H;
-            r.left = prev < 0 ? 0 : (itemRects[prev].right + r.left) / 2;
+            sc->fgPx.clear();
         }
-        prev = (int)k;
+        sc->valid = true;
     }
-    int next = -1;
-    for (size_t k = itemRects.size(); k-- > 0;) {
-        if (IsRectEmpty(&itemRects[k])) continue;
-        if (next >= 0) {
-            if (g_vertical) itemRects[k].bottom = itemRects[next].top;
-            else itemRects[k].right = itemRects[next].left;
-        }
-        next = (int)k;
+
+    const int W = sc->W, H = sc->H;
+    itemRects = sc->itemRects;
+    Canvas cv(W, H);
+
+    // Nearly transparent background so the whole strip receives mouse input,
+    // plus a smooth rounded hover highlight like the system tray icons have.
+    DWORD clear = 0x01000000;
+    if (wnd == g_wnd && g_fill)
+        clear = 0xFF000000 | ((DWORD)GetRValue(g_fillColor) << 16) | ((DWORD)GetGValue(g_fillColor) << 8) |
+                GetBValue(g_fillColor);
+    if (g_myFinder && wnd == g_wnd) clear = 0;
+    for (auto& p : cv.px) p = clear;
+
+    const int inset = std::min(Px(4), H / 4);
+    const int plateH = std::max(1, H - 2 * inset);
+    if (g_background && !g_myFinder) FillRound(cv, 0, inset, W, plateH, Px(6), barColor, 240);
+    if (hoverLevel > 0.001 && !g_myFinder) {
+        int maxAlpha = g_light ? 20 : 26;
+        int ha = (int)std::lround(maxAlpha * std::clamp(hoverLevel, 0.0, 1.0));
+        if (ha > 0) FillRound(cv, 0, inset, W, plateH, Px(6), g_light ? Rgb{ 0, 0, 0 } : Rgb{ 255, 255, 255 }, ha);
     }
-    int lastArea = -1;
-    for (size_t k = 0; k < itemRects.size(); k++)
-        if (!IsRectEmpty(&itemRects[k])) lastArea = (int)k;
-    if (lastArea >= 0) {
-        if (g_vertical) itemRects[lastArea].bottom = H;
-        else itemRects[lastArea].right = W;
+
+    if (!sc->hasChargingAnim && sc->fgPx.size() == cv.px.size()) {
+        for (int y = 0; y < H; y++)
+            for (int x = 0; x < W; x++) cv.BlendPremul(x, y, sc->fgPx[(size_t)y * W + x]);
+    } else {
+        DrawStripPieces(cv, sc->pieces, sc->xs, sc->ys, barColor, track, H, true);
     }
 
     if (g_myFinder && wnd == g_wnd) {
@@ -1462,7 +1570,9 @@ bool PaintStrip(HWND wnd, HWND taskbar, bool hover, SIZE& size, std::vector<RECT
 void Paint() {
     if (!g_wnd) return;
     RECT client{};
-    g_painted = PaintStrip(g_wnd, g_taskbar, g_hover, g_size, g_itemRects);
+    SIZE prevSize = g_size;
+    bool wasPainted = g_painted;
+    g_painted = PaintStrip(g_wnd, g_taskbar, g_hoverAnim.value, g_size, g_itemRects, &g_stripCaches[g_wnd]);
     if (g_painted && !g_autoRing) g_fullWidth = g_size.cx;
     if (g_painted && GetClientRect(g_taskbar, &client)) {
         g_paintedBarClient = { client.right - client.left, client.bottom - client.top };
@@ -1470,16 +1580,20 @@ void Paint() {
         g_size = {};
         g_paintedBarClient = {};
     }
-    g_lastW = -1;  // force a re-position with the new size
+    if (!wasPainted || !g_painted || prevSize.cx != g_size.cx || prevSize.cy != g_size.cy)
+        g_lastW = -1;  // force a re-position when the size changed
 }
 
 void PaintMirror(Mirror& m) {
     g_dpiBar = m.bar;
     m.dpi = Dpi();
-    m.painted = PaintStrip(m.wnd, m.bar, m.hover, m.size, m.itemRects);
+    SIZE prevSize = m.size;
+    bool wasPainted = m.painted;
+    m.painted = PaintStrip(m.wnd, m.bar, m.hoverAnim.value, m.size, m.itemRects, &g_stripCaches[m.wnd]);
     if (!m.painted) m.size = {};
     g_dpiBar = nullptr;
-    m.lastLeft = INT_MIN;  // force a re-position with the new size
+    if (!wasPainted || !m.painted || prevSize.cx != m.size.cx || prevSize.cy != m.size.cy)
+        m.lastLeft = INT_MIN;  // force a re-position when the size changed
 }
 
 void HideMirror(Mirror& m) {
@@ -1675,6 +1789,7 @@ void SetSummary(HWND w) {
 }
 
 void DestroyMirror(Mirror& m) {
+    g_stripCaches.erase(m.wnd);
     if (m.wnd && IsWindow(m.wnd)) DestroyWindow(m.wnd);
     m.wnd = nullptr;
 }
@@ -1851,10 +1966,84 @@ HWND g_cardStrip;      // strip the card was opened from (primary or a mirror)
 int g_hoverItem = -1;  // device under the mouse
 constexpr int kCardMessage = -2;
 constexpr UINT_PTR kCardTimer = 1;
+constexpr UINT_PTR kChargeTimer = 2;  // repaints the charging fill animation while active
 constexpr UINT_PTR kFinderTimer = 3;  // MyFinder: follow the bar every 125 ms
-constexpr UINT_PTR kChargeTimer = 2;  // repaints the charging fill animation every 100 ms
+constexpr UINT_PTR kHoverTimer = 4;   // hover plate fade on primary / mirror strip
+constexpr UINT_PTR kCardFadeTimer = 1;  // timer on g_card window
 constexpr UINT kCardDelayMs = 400;
+constexpr DWORD kCardFadeInMs = ui_motion::kOpenMs;
+constexpr DWORD kCardFadeOutMs = ui_motion::kCloseMs;
+constexpr DWORD kCardGlideMs = 140;
 const wchar_t* kCardClass = L"WirelessBatteryCard";
+
+HBITMAP g_cardBmp = nullptr;
+SIZE g_cardSize{};
+POINT g_cardPos{};
+POINT g_cardStartPos{};
+POINT g_cardTargetPos{};
+POINT g_cardSlide{};
+ui_motion::Tween g_cardAlphaTween;
+ui_motion::Tween g_cardMoveTween;
+
+void FreeCardBitmap() {
+    if (g_cardBmp) {
+        DeleteObject(g_cardBmp);
+        g_cardBmp = nullptr;
+    }
+    g_cardSize = {};
+}
+
+bool PresentCardFrame() {
+    if (!g_card || !g_cardBmp || g_cardSize.cx <= 0 || g_cardSize.cy <= 0) return false;
+    double mv = g_cardMoveTween.value;
+    int px = (int)std::lround(ui_motion::Lerp((double)g_cardStartPos.x, (double)g_cardTargetPos.x, mv));
+    int py = (int)std::lround(ui_motion::Lerp((double)g_cardStartPos.y, (double)g_cardTargetPos.y, mv));
+    double a = g_cardAlphaTween.value;
+    // Directional emerge on open, subtle retreat toward the taskbar on close.
+    double offsetScale = g_cardAlphaTween.target > 0.5 ? (1.0 - a) : (0.45 * (1.0 - a));
+    px += (int)std::lround(g_cardSlide.x * offsetScale);
+    py += (int)std::lround(g_cardSlide.y * offsetScale);
+    g_cardPos = { px, py };
+    BYTE alpha = (BYTE)std::clamp<int>((int)std::lround(a * 255.0), 0, 255);
+    HDC screen = GetDC(nullptr);
+    HDC mem = screen ? CreateCompatibleDC(screen) : nullptr;
+    bool ok = false;
+    if (screen && mem) {
+        HGDIOBJ ob = SelectObject(mem, g_cardBmp);
+        SIZE sz = g_cardSize;
+        POINT src{ 0, 0 }, dst = g_cardPos;
+        BLENDFUNCTION bf{ AC_SRC_OVER, 0, alpha, AC_SRC_ALPHA };
+        ok = UpdateLayeredWindow(g_card, screen, &dst, &sz, mem, &src, 0, &bf, ULW_ALPHA) != FALSE;
+        SelectObject(mem, ob);
+    }
+    if (mem) DeleteDC(mem);
+    if (screen) ReleaseDC(nullptr, screen);
+    return ok;
+}
+
+LRESULT CALLBACK CardProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+        case WM_TIMER:
+            if (wp == kCardFadeTimer) {
+                ULONGLONG now = GetTickCount64();
+                bool activeA = g_cardAlphaTween.Step(now);
+                bool activeM = g_cardMoveTween.Step(now);
+                PresentCardFrame();
+                if (!activeA && !activeM) KillTimer(h, kCardFadeTimer);
+                if (!g_cardAlphaTween.active && g_cardAlphaTween.target == 0.0 && g_cardAlphaTween.value <= 0.001) {
+                    ShowWindow(h, SW_HIDE);
+                }
+            }
+            return 0;
+        case WM_DESTROY:
+            KillTimer(h, kCardFadeTimer);
+            FreeCardBitmap();
+            g_cardAlphaTween.Snap(0.0);
+            g_cardMoveTween.Snap(1.0);
+            return 0;
+    }
+    return DefWindowProcW(h, msg, wp, lp);
+}
 
 const std::vector<RECT>* RectsOf(HWND strip) {
     if (strip == g_wnd) return &g_itemRects;
@@ -1918,20 +2107,23 @@ std::wstring Fit(std::wstring s, HFONT font, int maxW) {
     return s;
 }
 
-// Rounded rectangle with anti-aliased corners.
-void FillRound(Canvas& cv, int x0, int y0, int w, int h, int r, Rgb c, int alpha) {
-    for (int y = y0; y < y0 + h; y++)
-        for (int x = x0; x < x0 + w; x++) {
-            double dx = x < x0 + r ? x0 + r - (x + 0.5) : (x >= x0 + w - r ? (x + 0.5) - (x0 + w - r) : 0);
-            double dy = y < y0 + r ? y0 + r - (y + 0.5) : (y >= y0 + h - r ? (y + 0.5) - (y0 + h - r) : 0);
-            double cover = (dx > 0 && dy > 0) ? std::min(1.0, std::max(0.0, r - std::sqrt(dx * dx + dy * dy) + 0.5)) : 1.0;
-            if (cover > 0) cv.Blend(x, y, c, (int)(alpha * cover));
-        }
-}
-
 void HideCard() {
     g_cardItem = -1;
-    if (g_card) ShowWindow(g_card, SW_HIDE);
+    if (!g_card || !IsWindowVisible(g_card)) return;
+    if (!g_cardBmp || g_cardAlphaTween.value <= 0.001) {
+        KillTimer(g_card, kCardFadeTimer);
+        g_cardAlphaTween.Snap(0.0);
+        ShowWindow(g_card, SW_HIDE);
+        return;
+    }
+    if (g_cardAlphaTween.target == 0.0) return;
+    if (g_cardAlphaTween.SetTarget(0.0, kCardFadeOutMs, GetTickCount64(), true, ui_motion::AnimationsEnabled())) {
+        SetTimer(g_card, kCardFadeTimer, 16, nullptr);
+    } else {
+        KillTimer(g_card, kCardFadeTimer);
+        PresentCardFrame();
+        ShowWindow(g_card, SW_HIDE);
+    }
 }
 
 void ShowCard(HWND strip, int item) {
@@ -1945,7 +2137,7 @@ void ShowCard(HWND strip, int item) {
         static bool registered = false;
         if (!registered) {
             WNDCLASSEXW wc{ sizeof(wc) };
-            wc.lpfnWndProc = DefWindowProcW;
+            wc.lpfnWndProc = CardProc;
             wc.hInstance = g_inst;
             wc.lpszClassName = kCardClass;
             registered = RegisterClassExW(&wc) != 0;
@@ -1962,18 +2154,21 @@ void ShowCard(HWND strip, int item) {
     Rgb accentBg;
     const bool accented = TaskbarAccent(accentBg);
     const bool light = accented ? IsBright(accentBg) : g_light;
-    Rgb fg = light ? Rgb{ 27, 27, 27 } : Rgb{ 242, 242, 242 };
-    Rgb bg = accented ? accentBg : light ? Rgb{ 249, 249, 249 } : Rgb{ 44, 44, 44 };
-    Rgb border = accented ? Mix(accentBg, fg, 22) : light ? Rgb{ 222, 222, 222 } : Rgb{ 66, 66, 66 };
-    Rgb sub = accented ? Mix(fg, accentBg, 30) : light ? Rgb{ 96, 96, 96 } : Rgb{ 170, 170, 170 };
+    Rgb fg = light ? Rgb{ 23, 23, 23 } : Rgb{ 237, 237, 237 };
+    Rgb bg = accented ? accentBg : light ? Rgb{ 250, 250, 250 } : Rgb{ 32, 32, 34 };
+    Rgb border = accented ? Mix(accentBg, fg, 22) : fg;
+    int borderAlpha = accented ? 255 : (light ? 26 : 24);
+    Rgb sub = accented ? Mix(fg, accentBg, 30) : light ? Rgb{ 82, 82, 82 } : Rgb{ 161, 161, 166 };
+    Rgb muted = accented ? Mix(fg, accentBg, 38) : light ? Rgb{ 115, 115, 115 } : Rgb{ 133, 133, 139 };
     Rgb track = light ? Rgb{ 0, 0, 0 } : Rgb{ 255, 255, 255 };
-    Rgb red = light ? Rgb{ 196, 30, 40 } : Rgb{ 255, 90, 90 };
-    Rgb charge = light ? Rgb{ 0, 120, 212 } : Rgb{ 96, 205, 255 };
-    Rgb green = light ? Rgb{ 16, 124, 16 } : Rgb{ 108, 203, 95 };
-    HFONT icons = MakeFont(Px(18), FW_NORMAL, L"Segoe Fluent Icons", L"Segoe MDL2 Assets");
+    Rgb red = light ? Rgb{ 204, 34, 34 } : Rgb{ 235, 87, 87 };
+    Rgb charge = light ? Rgb{ 0, 112, 204 } : Rgb{ 96, 205, 255 };
+    Rgb green = light ? Rgb{ 22, 138, 68 } : Rgb{ 76, 195, 138 };
+    HFONT icons = MakeFont(Px(16), FW_NORMAL, L"Segoe Fluent Icons", L"Segoe MDL2 Assets");
     HFONT title = MakeFont(Px(14), FW_SEMIBOLD, L"Segoe UI Variable Text", L"Segoe UI");
-    HFONT big = MakeFont(Px(28), FW_SEMIBOLD, L"Segoe UI Variable Display", L"Segoe UI");
+    HFONT big = MakeFont(Px(28), FW_MEDIUM, L"Segoe UI Variable Display", L"Segoe UI");
     HFONT body = MakeFont(Px(12), FW_NORMAL, L"Segoe UI Variable Text", L"Segoe UI");
+    HFONT meta = MakeFont(Px(11), FW_NORMAL, L"Segoe UI Variable Text", L"Segoe UI");
 
     const int pad = Px(16), minW = Px(240), maxW = Px(380), textMax = maxW - 2 * pad;
     struct Line { Mask m; Rgb c; int x, y; };
@@ -1993,31 +2188,33 @@ void ShowCard(HWND strip, int item) {
             Mask m = RenderLine(Fit(t, body, textMax), body);
             W = std::max(W, m.w + 2 * pad);
             lines.push_back({ std::move(m), fg, pad, y });
-            y += lines.back().m.h + Px(2);
+            y += lines.back().m.h + Px(4);
             if (end == std::wstring::npos) break;
             start = end + 1;
         }
-        y += pad - Px(2);
+        y += pad - Px(4);
     } else {
         const WidgetItem& it = g_items[item];
-        // icon + name
+        // icon + name (fixed 20px icon column so labels align consistently)
         glyph = RenderMask(std::wstring(1, ItemGlyph(it)), icons, false);
-        int nameX = pad + glyph.w + Px(10);
+        const int iconBox = Px(20);
+        int nameX = pad + iconBox + Px(8);
         Mask name = RenderLine(Fit(it.name, title, maxW - pad - nameX), title);
-        int rowH = std::max(glyph.h, name.h);
+        int rowH = std::max(iconBox, name.h);
         W = std::max(W, nameX + name.w + pad);
         int nameY = y + (rowH - name.h) / 2;
         lines.push_back({ std::move(name), fg, nameX, nameY });
+        int glyphX = pad + std::max(0, (iconBox - glyph.w) / 2);
         int glyphY = y + (rowH - glyph.h) / 2;
         y += rowH + Px(8);
-        // big level, with the state next to it
+        // big level
         std::wstring level = !it.text.empty() ? it.text : it.percent >= 0 ? std::to_wstring(it.percent) + L"%" : L"?";
         Mask lv = RenderLine(level, big);
         int lvY = y;
         W = std::max(W, lv.w + 2 * pad);
         Rgb levelColor = it.low || it.alert ? red : fg;
         lines.push_back({ std::move(lv), levelColor, pad, lvY });
-        y += lines.back().m.h + Px(4);
+        y += lines.back().m.h + Px(8);
         // level bar
         pct = it.percent;
         barAlpha = it.dim ? 150 : 255;  // asleep / last known value: same colours, a little faded
@@ -2028,7 +2225,7 @@ void ShowCard(HWND strip, int item) {
                    ? Rgb{ AccentColor(it.accent, g_light).r, AccentColor(it.accent, g_light).g, AccentColor(it.accent, g_light).b }
                    : barColor;
         barY = y;
-        y += Px(6) + Px(12);
+        y += Px(4) + Px(12);
         // status and extra lines
         std::vector<std::wstring> rest;
         if (!it.status.empty()) rest.push_back(it.status);
@@ -2037,30 +2234,31 @@ void ShowCard(HWND strip, int item) {
             Mask m = RenderLine(Fit(t, body, textMax), body);
             W = std::max(W, m.w + 2 * pad);
             lines.push_back({ std::move(m), sub, pad, y });
-            y += lines.back().m.h + Px(2);
+            y += lines.back().m.h + Px(4);
         }
         // chart: the recorded levels of the last 24 hours, then the forecast down to empty (dashed)
         forecastHours = it.percent > 0 ? it.hoursLeft : -1;
         if (g_chartOn && it.percent >= 0 && (!it.trend.empty() || forecastHours > 0)) {
             y += Px(8);
-            Mask cap = RenderLine(T(forecastHours > 0 ? L"Last 24 hours and forecast" : L"Last 24 hours"), body);
-            lines.push_back({ std::move(cap), sub, pad, y });
-            y += lines.back().m.h + Px(6);
+            Mask cap = RenderLine(T(forecastHours > 0 ? L"Last 24 hours and forecast" : L"Last 24 hours"), meta);
+            W = std::max(W, cap.w + 2 * pad);
+            lines.push_back({ std::move(cap), muted, pad, y });
+            y += lines.back().m.h + Px(8);
             chartY = y;
             chart = it.trend;
             chartNow = it.percent;
             y += Px(56) + Px(4);
-            axisLeft = RenderLine(T(L"24h ago"), body);
-            axisNow = RenderLine(T(L"Now"), body);
-            if (forecastHours > 0) axisEnd = RenderLine(it.hoursLeftText, body);
+            axisLeft = RenderLine(T(L"24h ago"), meta);
+            axisNow = RenderLine(T(L"Now"), meta);
+            if (forecastHours > 0) axisEnd = RenderLine(it.hoursLeftText, meta);
             axisY = y;
             y += axisLeft.h;
         }
-        y += pad - Px(2);
+        y += pad - Px(4);
         // the icon goes first, drawn in the device's colour like the strip
         lines.insert(lines.begin(), Line{ std::move(glyph), it.accent != Accent::None
                                               ? Rgb{ AccentColor(it.accent, light).r, AccentColor(it.accent, light).g, AccentColor(it.accent, light).b }
-                                              : fg, pad, glyphY });
+                                              : sub, glyphX, glyphY });
     }
     W = std::min(W, maxW);
     int H = y;
@@ -2068,14 +2266,15 @@ void ShowCard(HWND strip, int item) {
     DeleteObject(title);
     DeleteObject(big);
     DeleteObject(body);
+    DeleteObject(meta);
 
     Canvas cv(W, H);
-    int radius = Px(8);
-    FillRound(cv, 0, 0, W, H, radius, border, 255);
-    FillRound(cv, 1, 1, W - 2, H - 2, std::max(1, radius - 1), bg, 255);
+    int radius = Px(12);
+    FillRound(cv, 0, 0, W, H, radius, bg, 255);
+    StrokeRound(cv, 0, 0, W, H, radius, border, borderAlpha);
     if (barY >= 0) {
-        int bw = W - 2 * pad, bh = Px(6);
-        FillRound(cv, pad, barY, bw, bh, bh / 2, track, light ? 28 : 40);
+        int bw = W - 2 * pad, bh = Px(4);
+        FillRound(cv, pad, barY, bw, bh, bh / 2, track, light ? 26 : 36);
         if (pct > 0) FillRound(cv, pad, barY, std::max(bh, bw * std::min(pct, 100) / 100), bh, bh / 2, barColor, barAlpha);
     }
     if (chartY >= 0) {
@@ -2090,9 +2289,9 @@ void ShowCard(HWND strip, int item) {
         };
         auto Y = [&](double p) { return chartY + (100.0 - std::max(0.0, std::min(p, 100.0))) / 100.0 * (ch - 1); };
         for (int yy : { chartY, chartY + ch / 2, chartY + ch - 1 })  // faint 100% / 50% / 0% guides
-            for (int xx = cx; xx < cx + cw; xx++) cv.Blend(xx, yy, track, light ? 18 : 24);
+            for (int xx = cx; xx < cx + cw; xx++) cv.Blend(xx, yy, track, light ? 16 : 22);
         const int nowX = (int)std::lround(X(0));
-        for (int yy = chartY; yy < chartY + ch; yy += 3) cv.Blend(nowX, yy, track, light ? 50 : 70);  // "now"
+        for (int yy = chartY; yy < chartY + ch; yy += 3) cv.Blend(nowX, yy, track, light ? 45 : 64);  // "now"
         auto dot = [&](double fx, double fy, int alpha) {  // anti-aliased point, for 2 px lines
             int x0 = (int)std::floor(fx), y0 = (int)std::floor(fy);
             double ax = fx - x0, ay = fy - y0;
@@ -2126,22 +2325,23 @@ void ShowCard(HWND strip, int item) {
         pts.push_back({ 0.0, (double)chartNow });
         for (size_t i = 0; i + 1 < pts.size(); i++) {
             if (pts[i + 1].first - pts[i].first > 12 * 3600) { disc(X(pts[i].first), Y(pts[i].second), 1, 200); continue; }
-            line(X(pts[i].first), Y(pts[i].second), X(pts[i + 1].first), Y(pts[i + 1].second), 110, false, false);
+            line(X(pts[i].first), Y(pts[i].second), X(pts[i + 1].first), Y(pts[i + 1].second), 125, false, false);
         }
         // the forecast: a dashed line from now down to empty
         if (future > 0) {
             double endPct = chartNow * (1.0 - future / (forecastHours * 3600.0));
-            line(X(0), Y(chartNow), X(future), Y(endPct), 90, true, false);
+            line(X(0), Y(chartNow), X(future), Y(endPct), 95, true, false);
             disc(X(future), Y(endPct), Px(2), 140);
         }
+        disc(X(0), Y(chartNow), Px(2) + 2, 48);    // subtle outer halo around "Now"
         disc(X(0), Y(chartNow), Px(2) + 1, 255);  // the current level
         // axis labels: "24h ago" at the left, "Now" under the marker, the time to empty at the right
-        lines.push_back({ std::move(axisLeft), sub, cx, axisY });
+        lines.push_back({ std::move(axisLeft), muted, cx, axisY });
         int nowLabelX = std::max(cx, std::min(nowX - axisNow.w / 2, cx + cw - axisNow.w));
-        if (future > 0) nowLabelX = std::max(nowLabelX, cx + lines.back().m.w + Px(6));
+        if (future > 0) nowLabelX = std::max(nowLabelX, cx + lines.back().m.w + Px(8));
         int endX = cx + cw - axisEnd.w;
-        if (future > 0 && axisEnd.w > 0) nowLabelX = std::min(nowLabelX, endX - axisNow.w - Px(6));
-        if (future > 0 || nowX > cx + lines.back().m.w + Px(6)) lines.push_back({ std::move(axisNow), sub, nowLabelX, axisY });
+        if (future > 0 && axisEnd.w > 0) nowLabelX = std::min(nowLabelX, endX - axisNow.w - Px(8));
+        if (future > 0 || nowX > cx + lines.back().m.w + Px(8)) lines.push_back({ std::move(axisNow), muted, nowLabelX, axisY });
         if (future > 0 && axisEnd.w > 0) lines.push_back({ std::move(axisEnd), fg, endX, axisY });
     }
     for (const auto& l : lines) cv.Draw(l.m, l.x, l.y, l.c, 255);
@@ -2157,56 +2357,108 @@ void ShowCard(HWND strip, int item) {
     GetMonitorInfoW(MonitorFromWindow(bar, MONITOR_DEFAULTTONEAREST), &mi);
     const RECT& mon = mi.rcMonitor;
     int gap = Px(8), x, top;
+    const int slideDist = Px(6);
+    POINT slideVec{ 0, slideDist };
     bool vertical = br.bottom - br.top > br.right - br.left;
     if (vertical) {
         top = (ir.top + ir.bottom) / 2 - H / 2;
-        x = br.left - mon.left < mon.right - br.right ? br.right + gap : br.left - gap - W;
+        bool onLeft = br.left - mon.left < mon.right - br.right;
+        x = onLeft ? br.right + gap : br.left - gap - W;
+        slideVec = { onLeft ? -slideDist : slideDist, 0 };
     } else {
         x = (ir.left + ir.right) / 2 - W / 2;
-        top = br.top - mon.top > mon.bottom - br.bottom ? br.top - gap - H : br.bottom + gap;
+        bool above = br.top - mon.top > mon.bottom - br.bottom;
+        top = above ? br.top - gap - H : br.bottom + gap;
+        slideVec = { 0, above ? slideDist : -slideDist };
     }
     x = std::max((int)mon.left + gap, std::min(x, (int)mon.right - gap - W));
     top = std::max((int)mon.top + gap, std::min(top, (int)mon.bottom - gap - H));
     g_dpiBar = nullptr;
 
     HDC screen = GetDC(nullptr);
-    HDC mem = CreateCompatibleDC(screen);
+    HDC mem = screen ? CreateCompatibleDC(screen) : nullptr;
     BITMAPINFO bi{};
     bi.bmiHeader = { sizeof(BITMAPINFOHEADER), W, -H, 1, 32, BI_RGB };
     void* bits = nullptr;
-    HBITMAP bmp = CreateDIBSection(mem, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
-    memcpy(bits, cv.px.data(), (size_t)W * H * 4);
-    HGDIOBJ ob = SelectObject(mem, bmp);
-    SIZE sz{ W, H };
-    POINT src{ 0, 0 }, dst{ x, top };
-    BLENDFUNCTION bf{ AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
-    UpdateLayeredWindow(g_card, screen, &dst, &sz, mem, &src, 0, &bf, ULW_ALPHA);
-    SelectObject(mem, ob);
-    DeleteObject(bmp);
+    HBITMAP bmp = mem ? CreateDIBSection(mem, &bi, DIB_RGB_COLORS, &bits, nullptr, 0) : nullptr;
+    if (bmp && bits) {
+        memcpy(bits, cv.px.data(), (size_t)W * H * 4);
+        FreeCardBitmap();
+        g_cardBmp = bmp;
+        g_cardSize = { W, H };
+    } else {
+        if (bmp) DeleteObject(bmp);
+        if (mem) DeleteDC(mem);
+        if (screen) ReleaseDC(nullptr, screen);
+        return;
+    }
     DeleteDC(mem);
     ReleaseDC(nullptr, screen);
-    SetWindowPos(g_card, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+
+    const ULONGLONG now = GetTickCount64();
+    const bool allowAnim = ui_motion::AnimationsEnabled();
+    const bool wasVisible = IsWindowVisible(g_card) != FALSE && g_cardAlphaTween.value > 0.01;
+    g_cardSlide = slideVec;
+    if (!wasVisible) {
+        g_cardStartPos = g_cardTargetPos = g_cardPos = { x, top };
+        g_cardMoveTween.Snap(1.0);
+        g_cardAlphaTween.Snap(0.0);
+        bool needTimer = g_cardAlphaTween.SetTarget(1.0, kCardFadeInMs, now, false, allowAnim);
+        PresentCardFrame();
+        SetWindowPos(g_card, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        if (needTimer) SetTimer(g_card, kCardFadeTimer, 16, nullptr);
+    } else {
+        bool needTimer = g_cardAlphaTween.SetTarget(1.0, kCardFadeInMs, now, false, allowAnim);
+        if (item != g_cardItem && (x != g_cardTargetPos.x || top != g_cardTargetPos.y)) {
+            g_cardStartPos = g_cardPos;
+            g_cardTargetPos = { x, top };
+            g_cardMoveTween.Snap(0.0);
+            needTimer |= g_cardMoveTween.SetTarget(1.0, kCardGlideMs, now, false, allowAnim);
+        } else {
+            g_cardStartPos = g_cardTargetPos = { x, top };
+            g_cardMoveTween.Snap(1.0);
+        }
+        PresentCardFrame();
+        SetWindowPos(g_card, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        if (needTimer) SetTimer(g_card, kCardFadeTimer, 16, nullptr);
+    }
     g_cardItem = item;
     g_cardStrip = strip;
 }
 
-// Hover highlight for the strip under the mouse: the primary one or a mirror.
-void SetHover(HWND h, bool on) {
+ui_motion::Tween* HoverFor(HWND h) {
+    if (h == g_wnd) return &g_hoverAnim;
+    for (auto& m : g_mirrors)
+        if (m.wnd == h) return &m.hoverAnim;
+    return nullptr;
+}
+
+void PaintStripWindow(HWND h) {
     if (h == g_wnd) {
-        if (g_hover == on) return;
-        g_hover = on;
-        if (on) PostMessageW(g_notify, g_hoverMsg, 0, 0);  // refresh levels when the pointer arrives
         Paint();
-        widget::Reposition();
         return;
     }
     for (auto& m : g_mirrors)
-        if (m.wnd == h && m.hover != on) {
-            m.hover = on;
-            if (on) PostMessageW(g_notify, g_hoverMsg, 0, 0);
+        if (m.wnd == h) {
             PaintMirror(m);
-            PositionMirror(m);
+            return;
         }
+}
+
+// Hover highlight for the strip under the mouse: the primary one or a mirror.
+void SetHover(HWND h, bool on) {
+    ui_motion::Tween* ha = HoverFor(h);
+    if (!ha) return;
+    double next = on ? 1.0 : 0.0;
+    if (std::abs(ha->target - next) < 1e-6 && !ha->active && std::abs(ha->value - next) < 1e-6) return;
+    if (on && ha->target < 0.5) PostMessageW(g_notify, g_hoverMsg, 0, 0);  // refresh levels when the pointer arrives
+    if (g_myFinder || !ui_motion::AnimationsEnabled()) {
+        ha->Snap(next);
+        PaintStripWindow(h);
+        return;
+    }
+    DWORD dur = on ? ui_motion::kHoverInMs : ui_motion::kHoverOutMs;
+    if (ha->SetTarget(next, dur, GetTickCount64(), !on, true)) SetTimer(h, kHoverTimer, 16, nullptr);
 }
 
 // The taskbar a strip sits on (the main one or a mirror's); null for anything else.
@@ -2277,7 +2529,7 @@ void BeginDrag(HWND h) {
         g_dpiBar = g_dragBar == g_taskbar ? nullptr : g_dragBar;
         SIZE size{};
         std::vector<RECT> rects;
-        bool ok = PaintStrip(g_ghost, g_dragBar, false, size, rects);
+        bool ok = PaintStrip(g_ghost, g_dragBar, 0.0, size, rects, nullptr);
         g_dpiBar = nullptr;
         g_background = plate;
         if (ok) SetWindowPos(g_ghost, HWND_TOPMOST, r.left, r.top, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
@@ -2344,6 +2596,8 @@ void Drop(bool commit) {
     widget::Reposition();
 }
 
+bool IsTaskbarShown(HWND tb);
+
 LRESULT CALLBACK WidgetProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
         case WM_LBUTTONDOWN:
@@ -2391,10 +2645,19 @@ LRESULT CALLBACK WidgetProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 KillTimer(h, kCardTimer);
                 if (g_hoverItem != -1) ShowCard(h, g_hoverItem);
             } else if (wp == kChargeTimer) {
-                PaintAll();
-                widget::Reposition();
+                if (g_myFinder || IsTaskbarShown(g_taskbar)) {
+                    PaintAll();
+                    widget::Reposition();
+                }
             } else if (wp == kFinderTimer) {
                 widget::Reposition();
+            } else if (wp == kHoverTimer) {
+                if (ui_motion::Tween* ha = HoverFor(h)) {
+                    if (!ha->Step(GetTickCount64())) KillTimer(h, kHoverTimer);
+                    PaintStripWindow(h);
+                } else {
+                    KillTimer(h, kHoverTimer);
+                }
             }
             return 0;
         case WM_MOUSELEAVE:
@@ -2603,13 +2866,15 @@ void Destroy() {
     g_primaryHidden = false;  // the next Create() decides again
     if (g_wbWake) WatchWidgetsButton(nullptr);
     if (g_card) { DestroyWindow(g_card); g_card = nullptr; }
+    FreeCardBitmap();
     g_cardItem = g_hoverItem = -1;
     g_cardStrip = nullptr;
+    g_stripCaches.clear();
     g_composition.Reset();
     g_compositionReady = false;
     if (g_wnd) { DestroyWindow(g_wnd); g_wnd = nullptr; }
     g_taskbar = nullptr;
-    g_hover = false;
+    g_hoverAnim = ui_motion::Tween{};
     g_painted = false;
     g_size = {};
     g_paintedBarClient = {};
@@ -2638,17 +2903,18 @@ bool Alive() {
     return now - hiddenSince < 2000;
 }
 
-// The 100 ms repaint runs only while the animation is on and something is charging.
+// The charging animation timer runs at 20 fps only while enabled, animated, and something is charging.
 void UpdateChargeTimer() {
     if (!g_wnd) return;
     bool any = false;
     for (const auto& it : g_items) any |= it.charging && !it.full;
-    if (g_animateCharging && any) SetTimer(g_wnd, kChargeTimer, 100, nullptr);
+    if (g_animateCharging && any && ui_motion::AnimationsEnabled()) SetTimer(g_wnd, kChargeTimer, 50, nullptr);
     else KillTimer(g_wnd, kChargeTimer);
 }
 
 void SetAnimateCharging(bool on) {
     g_animateCharging = on;
+    InvalidateLayoutCache();
     UpdateChargeTimer();
     PaintAll();
     if (g_wnd) Reposition();
@@ -2656,6 +2922,7 @@ void SetAnimateCharging(bool on) {
 
 void SetItems(const std::vector<WidgetItem>& items, const std::wstring& tooltip) {
     g_items = items;
+    InvalidateLayoutCache();
     if (tooltip != g_tipText) {
         g_tipText = tooltip;
         if (g_wnd) SetSummary(g_wnd);
@@ -2681,6 +2948,7 @@ void SetLightTheme(bool light) {
         if (foreground != myfinder::Foreground::Unknown) light = foreground == myfinder::Foreground::Dark;
     }
     g_light = light;
+    InvalidateLayoutCache();
     PaintAll();
     if (g_cardItem != -1 && g_cardStrip && IsWindow(g_cardStrip)) ShowCard(g_cardStrip, g_cardItem);
 }
@@ -2691,6 +2959,7 @@ void RefreshAccent() {
 
 void SetBackground(bool on) {
     g_background = on;
+    InvalidateLayoutCache();
     PaintAll();
 }
 
@@ -2715,18 +2984,21 @@ std::wstring ItemsToText(const std::vector<WidgetItem>& items) {
 
 void SetConnectionIcons(bool on) {
     g_connectionIcons = on;
+    InvalidateLayoutCache();
     PaintAll();
     if (g_wnd) Reposition();
 }
 
 void SetStyle(Style style) {
     g_style = style;
+    InvalidateLayoutCache();
     PaintAll();
     if (g_wnd) Reposition();
 }
 
 void SetShowPercentSign(bool on) {
     g_showPercentSign = on;
+    InvalidateLayoutCache();
     PaintAll();
     if (g_wnd) Reposition();
 }
@@ -2771,6 +3043,7 @@ void SetAfterApps(bool on) {
 
 void SetHeightOffset(int px) {
     g_heightOffset = std::clamp(px, -40, 40);
+    InvalidateLayoutCache();
     if (!g_wnd) return;
     Paint();
     PaintAll();
@@ -2780,6 +3053,7 @@ void SetRingWhenCrowded(bool on) {
     g_ringWhenCrowded = on;
     if (!on && g_autoRing) {
         g_autoRing = false;
+        InvalidateLayoutCache();
         if (g_wnd) { Paint(); PaintAll(); }
     }
     ApplyLeftSpot();
@@ -2895,6 +3169,7 @@ bool Reposition() {
         auto foreground = FinderForeground(g_taskbar);
         if (foreground != myfinder::Foreground::Unknown && g_light != (foreground == myfinder::Foreground::Dark)) {
             g_light = foreground == myfinder::Foreground::Dark;
+            InvalidateLayoutCache();
             Paint();
         }
         RECT bar{};
@@ -2947,6 +3222,7 @@ bool Reposition() {
     if (!g_painted || g_size.cx <= 0 || g_size.cy <= 0 || dpi != g_lastDpi || vertical != g_vertical ||
         g_paintedBarClient.cx != clientW || g_paintedBarClient.cy != clientH) {
         g_lastDpi = dpi;
+        if (vertical != g_vertical) InvalidateLayoutCache();
         g_vertical = vertical;
         Paint();
     }
@@ -2956,6 +3232,7 @@ bool Reposition() {
         ReserveBottom(0);
         if (g_fill || g_autoRing) {
             g_fill = g_autoRing = false;
+            InvalidateLayoutCache();
             Paint();
             return true;  // placed on the next pass, at the new size
         }
@@ -3014,6 +3291,7 @@ bool Reposition() {
         if (changed || (!bottom && g_fill)) {
             g_fill = bottom;
             g_fillColor = fill;
+            InvalidateLayoutCache();
             Paint();
         }
         if (bottom) {
@@ -3049,7 +3327,7 @@ bool Reposition() {
         return true;
     }
     ReserveBottom(0);  // the taskbar was moved from a vertical edge to a horizontal one
-    if (g_fill) { g_fill = false; Paint(); }
+    if (g_fill) { g_fill = false; InvalidateLayoutCache(); Paint(); }
     // Right-to-left Windows (Hebrew, Arabic) mirrors the taskbar: client x runs from the screen's right
     // edge, so a window's client-space left edge is its screen-space right edge.
     bool rtl = GetWindowLongW(g_taskbar, GWL_EXSTYLE) & WS_EX_LAYOUTRTL;
@@ -3111,11 +3389,12 @@ bool Reposition() {
             int fullLeft = left + g_size.cx - std::max<int>(g_fullWidth, (int)g_size.cx);
             bool crowded = left < tp.x + Px(2);
             bool roomy = fullLeft >= tp.x + Px(16);
-            if (!g_autoRing && crowded) { g_autoRing = true; Paint(); PaintAll(); return true; }
-            if (g_autoRing && roomy) { g_autoRing = false; Paint(); PaintAll(); return true; }
+            if (!g_autoRing && crowded) { g_autoRing = true; InvalidateLayoutCache(); Paint(); PaintAll(); return true; }
+            if (g_autoRing && roomy) { g_autoRing = false; InvalidateLayoutCache(); Paint(); PaintAll(); return true; }
         }
     } else if (g_autoRing && (g_style != widget::Style::Icon || !g_ringWhenCrowded)) {
         g_autoRing = false;
+        InvalidateLayoutCache();
     }
     if (atFarLeft) {
         POINT fp{ farX, bar.top };

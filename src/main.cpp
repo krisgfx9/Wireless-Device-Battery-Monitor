@@ -1,4 +1,7 @@
 // BatteryHub - tray app showing the battery level of wireless mice, headsets and Bluetooth devices.
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <windows.h>
 #include <shellapi.h>
 #include <shlobj.h>
@@ -837,7 +840,7 @@ HICON RenderIcon(const std::wstring& text, int barPct, Rgb textColor, Rgb barCol
     for (int y = S - barH; y < S; y++)
         for (int x = 0; x < S; x++) {
             if (x < fill) put(x, y, barColor, 255);
-            else put(x, y, g_lightTaskbar ? Rgb{ 0, 0, 0 } : Rgb{ 255, 255, 255 }, 70);
+            else put(x, y, g_lightTaskbar ? Rgb{ 0, 0, 0 } : Rgb{ 255, 255, 255 }, g_lightTaskbar ? 55 : 70);
         }
 
     SelectObject(dc, oldBmp);
@@ -863,6 +866,11 @@ Rgb Foreground() { return g_lightTaskbar ? Rgb{ 0, 0, 0 } : Rgb{ 255, 255, 255 }
 
 Accent AccentFor(const DeviceStatus& s) { return g_brandColors ? BrandOf(s) : Accent::None; }
 
+Rgb SemanticRed() { return g_lightTaskbar ? Rgb{ 204, 34, 34 } : Rgb{ 235, 87, 87 }; }
+Rgb SemanticGreen() { return g_lightTaskbar ? Rgb{ 22, 138, 68 } : Rgb{ 76, 195, 138 }; }
+Rgb SemanticAmber() { return g_lightTaskbar ? Rgb{ 196, 114, 12 } : Rgb{ 230, 155, 56 }; }
+Rgb SemanticCharge() { return g_lightTaskbar ? Rgb{ 0, 103, 192 } : Rgb{ 88, 166, 255 }; }
+
 // glyph != 0: the device's symbol with the level as the bar, instead of the number (option, PR #1632).
 HICON IconFor(int pct, bool charging, bool dim, Accent accent, wchar_t glyph = 0, int low = LOW_BATTERY,
               const std::wstring& label = {}) {
@@ -870,14 +878,15 @@ HICON IconFor(int pct, bool charging, bool dim, Accent accent, wchar_t glyph = 0
     BrandColor bc = AccentColor(accent, g_lightTaskbar);
     const bool branded = accent != Accent::None;
     const Rgb brand{ bc.r, bc.g, bc.b };
+    const Rgb red = SemanticRed();
     // A branded device's digits (or symbol) carry the brand color and the bar shows the state: blue while
     // charging, red when low, else the brand color (no orange band).
-    Rgb bar = charging        ? Rgb{ 0, 170, 255 }
-            : pct <= low ? Rgb{ 232, 32, 48 }
-            : branded         ? brand
-            : pct <= 30       ? Rgb{ 255, 150, 0 }
-                              : Rgb{ 30, 190, 90 };
-    Rgb text = branded ? brand : (!charging && pct >= 0 && pct <= low) ? Rgb{ 240, 50, 60 } : fg;
+    Rgb bar = charging   ? SemanticCharge()
+            : pct <= low ? red
+            : branded    ? brand
+            : pct <= 30  ? SemanticAmber()
+                         : SemanticGreen();
+    Rgb text = branded ? brand : (!charging && pct >= 0 && pct <= low) ? red : fg;
     if (glyph) return RenderIcon(std::wstring(1, glyph), pct, branded ? brand : fg, bar, dim, true);
     std::wstring t = !label.empty() ? label : pct < 0 ? L"?" : std::to_wstring(pct);
     return RenderIcon(t, pct, text, bar, dim);
@@ -1163,7 +1172,7 @@ void UpdateMicIcon() {
         return;
     }
     int state = g_micState;
-    const Rgb red{ 232, 32, 48 }, green{ 30, 190, 90 };
+    const Rgb red = SemanticRed(), green = SemanticGreen();
     const std::wstring mic(1, (wchar_t)0xE720), micOff(1, (wchar_t)0xEC54);  // Microphone, MicOff
     HICON icon = state > 0 ? RenderIcon(micOff, 100, red, red, false, true)
                : state == 0 ? RenderIcon(mic, 100, Foreground(), green, false, true)
@@ -1279,7 +1288,7 @@ void UpdateMixerIcon(bool force = false) {
     app_volume::Snapshot s = app_volume::Get();
     int state = s.ready ? app_volume::TrayIconState(s.masterPresent, s.masterVolume, s.masterMuted) : INT_MAX;  // MAX: not read yet
     if (!force && g_mixerIconAdded && state == g_mixerIconState && s.deviceName == g_mixerIconDevice) return;
-    const Rgb red{ 232, 32, 48 };
+    const Rgb red = SemanticRed();
     HICON icon;
     std::wstring tip;
     if (state == INT_MAX) {
@@ -1826,7 +1835,7 @@ void ForgetGoneDevices() {
         long long last = std::max<long long>(battery_history::LastReadingTime(key), p ? p->lastSeen : 0);
         for (const auto& source : JoinedTo(key)) {  // a connection that answers keeps the device it is joined to
             const device_prefs::Prefs* sp = device_prefs::Find(source);
-            if (sp) last = std::max(last, sp->lastSeen);
+            if (sp && sp->lastSeen > last) last = sp->lastSeen;
         }
         if (last <= 0) {
             device_prefs::Get(key).lastSeen = now;
@@ -2844,8 +2853,26 @@ HMENU BuildMenu(MenuIcons& icons, MenuContext& ctx) {
         AppendMenuW(m, MF_POPUP, (UINT_PTR)fg, T(L"Forget a device"));
         icons.SetLast(m, 0xE74D);  // Delete
     }
-    if (!all.empty() || !gone.empty()) AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(m, MF_STRING | (g_recordHistory ? MF_CHECKED : 0), ID_RECORD_HISTORY, T(L"Record battery history"));
+    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+    auto menuLabel = [](const wchar_t* key) {
+        std::wstring s = T(key);
+        for (size_t i = 0; i < s.size(); i++) {
+            if (s[i] == L'&') {
+                if (i + 1 < s.size() && s[i + 1] == L'&') i++;
+                else { s.insert(i, 1, L'&'); i++; }
+            }
+        }
+        return s;
+    };
+    AppendMenuW(m, MF_STRING, ID_DASHBOARD, T(L"Device dashboard..."));
+    icons.Set(m, ID_DASHBOARD, false, 0xF246);  // ViewDashboard
+    AppendMenuW(m, MF_STRING, ID_REFRESH, T(L"Refresh now"));
+    icons.Set(m, ID_REFRESH, false, 0xE72C);    // Refresh
+    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+
+    // Group 1: Battery & Alerts
+    HMENU batteryMenu = CreatePopupMenu();
+    AppendMenuW(batteryMenu, MF_STRING | (g_recordHistory ? MF_CHECKED : 0), ID_RECORD_HISTORY, T(L"Record battery history"));
     {   // every notification setting in one submenu
         HMENU warn = CreatePopupMenu();
         HMENU sub = CreatePopupMenu();
@@ -2863,32 +2890,58 @@ HMENU BuildMenu(MenuIcons& icons, MenuContext& ctx) {
         AppendMenuW(warn, MF_STRING | (g_tieredAlerts ? MF_CHECKED : 0), ID_TIERED_ALERTS, T(L"Warn again at 10% and 5%"));
         AppendMenuW(warn, MF_STRING | (g_shortRuntimeAlert ? MF_CHECKED : 0) | (g_recordHistory ? 0 : MF_GRAYED), ID_SHORT_RUNTIME_ALERT,
                     T(L"Warn when a battery won't last the day"));
-        AppendMenuW(m, MF_POPUP, (UINT_PTR)warn, T(L"Warn when..."));
-        icons.SetLast(m, 0xEA8F);  // Ringer
+        AppendMenuW(batteryMenu, MF_POPUP, (UINT_PTR)warn, T(L"Warn when..."));
+        icons.SetLast(batteryMenu, 0xEA8F);  // Ringer
     }
     {
         HMENU sub = CreatePopupMenu();
         AppendMenuW(sub, MF_STRING | (g_trackSince ? MF_CHECKED : 0), ID_TRACK_SINCE, T(L"Time since charge"));
         AppendMenuW(sub, MF_STRING | (g_trackAwake ? MF_CHECKED : 0), ID_TRACK_AWAKE, T(L"Awake time (rough)"));
-        AppendMenuW(m, MF_POPUP, (UINT_PTR)sub, T(L"Battery tracking"));
+        AppendMenuW(batteryMenu, MF_POPUP, (UINT_PTR)sub, T(L"Battery tracking"));
     }
     {
         HMENU sub = CreatePopupMenu();
-        AppendMenuW(sub, MF_STRING, ID_IDLE_OFF, T(L"Off"));
+        AppendMenuW(sub, MF_STRING, ID_DEFAULT_ALERT_OFF, T(L"Off"));
         AppendMenuW(sub, MF_SEPARATOR, 0, nullptr);
-        UINT checked = ID_IDLE_OFF;
-        for (UINT i = 0; i < ARRAYSIZE(controller_idle::kIntervals); i++) {
-            int mins = controller_idle::kIntervals[i];
-            AppendMenuW(sub, MF_STRING, ID_IDLE_FIRST + i,
-                        TF(L"After {minutes} minutes without input", { { L"minutes", std::to_wstring(mins) } }).c_str());
-            if (mins == g_idleMinutes) checked = ID_IDLE_FIRST + i;
+        UINT checked = ID_DEFAULT_ALERT_OFF;
+        for (UINT i = 0; i < (UINT)alerts::kThresholdCount; i++) {
+            AppendMenuW(sub, MF_STRING, ID_DEFAULT_ALERT_FIRST + i, (std::to_wstring(alerts::kThresholds[i]) + L"%").c_str());
+            if (g_defaultThreshold == alerts::kThresholds[i]) checked = ID_DEFAULT_ALERT_FIRST + i;
         }
-        CheckMenuRadioItem(sub, ID_IDLE_OFF, ID_IDLE_FIRST + ARRAYSIZE(controller_idle::kIntervals) - 1, checked, MF_BYCOMMAND);
+        CheckMenuRadioItem(sub, ID_DEFAULT_ALERT_OFF, ID_DEFAULT_ALERT_FIRST + alerts::kThresholdCount - 1, checked,
+                           MF_BYCOMMAND);
         AppendMenuW(sub, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(sub, MF_STRING | MF_GRAYED, 0, T(L"They stay paired: press the home button to reconnect"));
-        AppendMenuW(m, MF_POPUP | (g_idleMinutes ? MF_CHECKED : 0), (UINT_PTR)sub, T(L"Disconnect idle Bluetooth controllers"));
+        AppendMenuW(sub, MF_STRING | (g_alertOverrides.empty() ? MF_GRAYED : 0), ID_RESET_ALERT_OVERRIDES,
+                    T(L"Use this level for all devices"));
+        AppendMenuW(batteryMenu, MF_POPUP, (UINT_PTR)sub, T(L"Default battery alert"));
+        icons.SetLast(batteryMenu, 0xEA8F);  // Ringer
     }
-    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+    {
+        HMENU sub = CreatePopupMenu();
+        const UINT count = ARRAYSIZE(POLL_SECONDS);
+        UINT checked = 0;
+        for (UINT i = 0; i < count; i++) {
+            DWORD s = POLL_SECONDS[i];
+            std::wstring label = s < 60 ? TF(L"{seconds} s", { { L"seconds", std::to_wstring(s) } })
+                                        : TF(L"{minutes} min", { { L"minutes", std::to_wstring(s / 60) } });
+            AppendMenuW(sub, MF_STRING, ID_POLL_FIRST + i, label.c_str());
+            if (s * 1000 == g_pollIntervalMs) checked = ID_POLL_FIRST + i;
+        }
+        if (checked) CheckMenuRadioItem(sub, ID_POLL_FIRST, ID_POLL_FIRST + count - 1, checked, MF_BYCOMMAND);
+        AppendMenuW(sub, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(sub, MF_STRING | (g_idleAwarePolling ? MF_CHECKED : 0), ID_IDLE_POLLING,
+                    T(L"Pause while the PC is idle (lets the screen turn off)"));
+        AppendMenuW(batteryMenu, MF_POPUP, (UINT_PTR)sub, T(L"Check battery every"));
+        icons.SetLast(batteryMenu, 0xE916);  // Stopwatch
+    }
+    AppendMenuW(batteryMenu, MF_STRING | (battery_history::GetStore().samples.empty() ? MF_GRAYED : 0), ID_CLEAR_ALL_HISTORY,
+                T(L"Clear all battery history"));
+    icons.SetLast(batteryMenu, 0xE74D);  // Delete
+    AppendMenuW(m, MF_POPUP, (UINT_PTR)batteryMenu, menuLabel(L"Battery & Alerts").c_str());
+    icons.SetLast(m, 0xEA8F);  // Ringer
+
+    // Group 2: Audio & Display
+    HMENU audioMenu = CreatePopupMenu();
     // Display settings (PR #3292): how and where the devices are shown, in one submenu.
     HMENU display = CreatePopupMenu();
     {   // Battery style: three ways of drawing the taskbar strip, or tray icons
@@ -3037,9 +3090,54 @@ HMENU BuildMenu(MenuIcons& icons, MenuContext& ctx) {
     AppendMenuW(display, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(display, MF_STRING | (now_playing::Enabled() ? MF_CHECKED : 0), ID_NOW_PLAYING, T(L"Show what is playing on the taskbar"));
     now_playing::AddMenu(display, ID_NOW_PLAYING_FIRST);
-    AppendMenuW(m, MF_POPUP, (UINT_PTR)display, T(L"Display settings"));
-    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(audioMenu, MF_POPUP, (UINT_PTR)display, T(L"Display settings"));
+    {
+        HMENU sub = CreatePopupMenu();
+        int mic = FirstBinding(hotkeys::Action::MicMute), deafen = FirstBinding(hotkeys::Action::Deafen);
+        AppendMenuW(sub, MF_STRING | (mic >= 0 && g_bindings[mic].enabled ? MF_CHECKED : 0), ID_HOTKEY_MIC,
+                    TF(L"Mute or unmute the microphone ({keys})", { { L"keys", ShortcutKeys(hotkeys::Action::MicMute) } }).c_str());
+        AppendMenuW(sub, MF_STRING | (deafen >= 0 && g_bindings[deafen].enabled ? MF_CHECKED : 0), ID_HOTKEY_DEAFEN,
+                    TF(L"Mute or unmute the headset sound ({keys})", { { L"keys", ShortcutKeys(hotkeys::Action::Deafen) } }).c_str());
+        if (int sw = FirstBinding(hotkeys::Action::SwitchOutput); sw >= 0) {
+            std::wstring now = audio_mute::DeviceName(audio_mute::DefaultId(audio_mute::Flow::Render)), keys = hotkeys::ComboText(g_bindings[sw].combo);
+            std::wstring label = now.empty() ? std::wstring(T(L"Switch output device")) + L" (" + keys + L")"
+                                             : TF(L"Output: {device} (switch: {keys})", { { L"device", now }, { L"keys", keys } });
+            AppendMenuW(sub, MF_STRING, ID_SWITCH_OUTPUT, label.c_str());
+        }
+        AppendMenuW(sub, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(sub, MF_STRING | (g_micInStrip ? MF_CHECKED : 0) | (g_wantWidget ? 0 : MF_GRAYED), ID_MIC_STRIP,
+                    T(L"Show the microphone state next to the devices"));
+        AppendMenuW(sub, MF_STRING | (g_micIcon ? MF_CHECKED : 0), ID_MIC_ICON, T(L"Show the microphone state in the tray"));
+        AppendMenuW(audioMenu, MF_POPUP, (UINT_PTR)sub, T(L"Microphone and headset mute"));
+        icons.SetLast(audioMenu, 0xE720);  // Microphone
+    }
+    AppendMenuW(audioMenu, MF_STRING | (g_headsetControls ? MF_CHECKED : 0), ID_HEADSET_CONTROLS, T(L"Headset controls (HeadsetControl)"));
+    AppendMenuW(audioMenu, MF_STRING, ID_APP_VOLUMES, T(L"App volumes..."));
+    icons.Set(audioMenu, ID_APP_VOLUMES, false, 0xE767);  // Volume
+    AppendMenuW(audioMenu, MF_STRING | (g_mixerIcon ? MF_CHECKED : 0), ID_MIXER_ICON, T(L"Show a volume mixer icon in the tray"));
+    {
+        HMENU sub = CreatePopupMenu();
+        AppendMenuW(sub, MF_STRING, ID_IDLE_OFF, T(L"Off"));
+        AppendMenuW(sub, MF_SEPARATOR, 0, nullptr);
+        UINT checked = ID_IDLE_OFF;
+        for (UINT i = 0; i < ARRAYSIZE(controller_idle::kIntervals); i++) {
+            int mins = controller_idle::kIntervals[i];
+            AppendMenuW(sub, MF_STRING, ID_IDLE_FIRST + i,
+                        TF(L"After {minutes} minutes without input", { { L"minutes", std::to_wstring(mins) } }).c_str());
+            if (mins == g_idleMinutes) checked = ID_IDLE_FIRST + i;
+        }
+        CheckMenuRadioItem(sub, ID_IDLE_OFF, ID_IDLE_FIRST + ARRAYSIZE(controller_idle::kIntervals) - 1, checked, MF_BYCOMMAND);
+        AppendMenuW(sub, MF_SEPARATOR, 0, nullptr);
+        AppendMenuW(sub, MF_STRING | MF_GRAYED, 0, T(L"They stay paired: press the home button to reconnect"));
+        AppendMenuW(audioMenu, MF_POPUP | (g_idleMinutes ? MF_CHECKED : 0), (UINT_PTR)sub, T(L"Disconnect idle Bluetooth controllers"));
+    }
+    AppendMenuW(m, MF_POPUP, (UINT_PTR)audioMenu, menuLabel(L"Audio & Display").c_str());
+    icons.SetLast(m, 0xE767);  // Volume
+
+    // Group 3: Preferences & App
+    HMENU prefsMenu = CreatePopupMenu();
+    if (packaged::IsPackaged()) AppendMenuW(prefsMenu, MF_STRING, ID_AUTOSTART, T(L"Start with Windows (Windows settings)..."));
+    else AppendMenuW(prefsMenu, MF_STRING | (AutostartEnabled() ? MF_CHECKED : 0), ID_AUTOSTART, T(L"Start with Windows"));
     // Language: automatic, every built-in or user-added language (in its own name), and a way to add one.
     i18n::Init();  // picks up language files added since the last time
     auto& languages = ctx.languages;
@@ -3064,101 +3162,36 @@ HMENU BuildMenu(MenuIcons& icons, MenuContext& ctx) {
         CheckMenuRadioItem(sub, ID_LANG_AUTO, ID_LANG_FIRST + 63, checked, MF_BYCOMMAND);
         AppendMenuW(sub, MF_SEPARATOR, 0, nullptr);
         AppendMenuW(sub, MF_STRING, ID_LANG_ADD, T(L"Add your own language..."));
-        AppendMenuW(m, MF_POPUP, (UINT_PTR)sub, T(L"Language"));
-        icons.SetLast(m, 0xE774);  // Globe
+        AppendMenuW(prefsMenu, MF_POPUP, (UINT_PTR)sub, T(L"Language"));
+        icons.SetLast(prefsMenu, 0xE774);  // Globe
     }
-    {
-        HMENU sub = CreatePopupMenu();
-        const UINT count = ARRAYSIZE(POLL_SECONDS);
-        UINT checked = 0;
-        for (UINT i = 0; i < count; i++) {
-            DWORD s = POLL_SECONDS[i];
-            std::wstring label = s < 60 ? TF(L"{seconds} s", { { L"seconds", std::to_wstring(s) } })
-                                        : TF(L"{minutes} min", { { L"minutes", std::to_wstring(s / 60) } });
-            AppendMenuW(sub, MF_STRING, ID_POLL_FIRST + i, label.c_str());
-            if (s * 1000 == g_pollIntervalMs) checked = ID_POLL_FIRST + i;
-        }
-        if (checked) CheckMenuRadioItem(sub, ID_POLL_FIRST, ID_POLL_FIRST + count - 1, checked, MF_BYCOMMAND);
-        AppendMenuW(sub, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(sub, MF_STRING | (g_idleAwarePolling ? MF_CHECKED : 0), ID_IDLE_POLLING,
-                    T(L"Pause while the PC is idle (lets the screen turn off)"));
-        AppendMenuW(m, MF_POPUP, (UINT_PTR)sub, T(L"Check battery every"));
-        icons.SetLast(m, 0xE916);  // Stopwatch
-    }
-    // Settings for all devices.
-    {
-        HMENU sub = CreatePopupMenu();
-        AppendMenuW(sub, MF_STRING, ID_DEFAULT_ALERT_OFF, T(L"Off"));
-        AppendMenuW(sub, MF_SEPARATOR, 0, nullptr);
-        UINT checked = ID_DEFAULT_ALERT_OFF;
-        for (UINT i = 0; i < (UINT)alerts::kThresholdCount; i++) {
-            AppendMenuW(sub, MF_STRING, ID_DEFAULT_ALERT_FIRST + i, (std::to_wstring(alerts::kThresholds[i]) + L"%").c_str());
-            if (g_defaultThreshold == alerts::kThresholds[i]) checked = ID_DEFAULT_ALERT_FIRST + i;
-        }
-        CheckMenuRadioItem(sub, ID_DEFAULT_ALERT_OFF, ID_DEFAULT_ALERT_FIRST + alerts::kThresholdCount - 1, checked,
-                           MF_BYCOMMAND);
-        AppendMenuW(sub, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(sub, MF_STRING | (g_alertOverrides.empty() ? MF_GRAYED : 0), ID_RESET_ALERT_OVERRIDES,
-                    T(L"Use this level for all devices"));
-        AppendMenuW(m, MF_POPUP, (UINT_PTR)sub, T(L"Default battery alert"));
-        icons.SetLast(m, 0xEA8F);  // Ringer
-    }
-    AppendMenuW(m, MF_STRING | (battery_history::GetStore().samples.empty() ? MF_GRAYED : 0), ID_CLEAR_ALL_HISTORY,
-                T(L"Clear all battery history"));
-    icons.SetLast(m, 0xE74D);  // Delete
-    {
-        HMENU sub = CreatePopupMenu();
-        int mic = FirstBinding(hotkeys::Action::MicMute), deafen = FirstBinding(hotkeys::Action::Deafen);
-        AppendMenuW(sub, MF_STRING | (mic >= 0 && g_bindings[mic].enabled ? MF_CHECKED : 0), ID_HOTKEY_MIC,
-                    TF(L"Mute or unmute the microphone ({keys})", { { L"keys", ShortcutKeys(hotkeys::Action::MicMute) } }).c_str());
-        AppendMenuW(sub, MF_STRING | (deafen >= 0 && g_bindings[deafen].enabled ? MF_CHECKED : 0), ID_HOTKEY_DEAFEN,
-                    TF(L"Mute or unmute the headset sound ({keys})", { { L"keys", ShortcutKeys(hotkeys::Action::Deafen) } }).c_str());
-        if (int sw = FirstBinding(hotkeys::Action::SwitchOutput); sw >= 0) {
-            std::wstring now = audio_mute::DeviceName(audio_mute::DefaultId(audio_mute::Flow::Render)), keys = hotkeys::ComboText(g_bindings[sw].combo);
-            std::wstring label = now.empty() ? std::wstring(T(L"Switch output device")) + L" (" + keys + L")"
-                                             : TF(L"Output: {device} (switch: {keys})", { { L"device", now }, { L"keys", keys } });
-            AppendMenuW(sub, MF_STRING, ID_SWITCH_OUTPUT, label.c_str());
-        }
-        AppendMenuW(sub, MF_SEPARATOR, 0, nullptr);
-        AppendMenuW(sub, MF_STRING | (g_micInStrip ? MF_CHECKED : 0) | (g_wantWidget ? 0 : MF_GRAYED), ID_MIC_STRIP,
-                    T(L"Show the microphone state next to the devices"));
-        AppendMenuW(sub, MF_STRING | (g_micIcon ? MF_CHECKED : 0), ID_MIC_ICON, T(L"Show the microphone state in the tray"));
-        AppendMenuW(m, MF_POPUP, (UINT_PTR)sub, T(L"Microphone and headset mute"));
-        icons.SetLast(m, 0xE720);  // Microphone
-    }
-    AppendMenuW(m, MF_STRING | (g_headsetControls ? MF_CHECKED : 0), ID_HEADSET_CONTROLS, T(L"Headset controls (HeadsetControl)"));
-    AppendMenuW(m, MF_STRING, ID_APP_VOLUMES, T(L"App volumes..."));
-    AppendMenuW(m, MF_STRING | (g_mixerIcon ? MF_CHECKED : 0), ID_MIXER_ICON, T(L"Show a volume mixer icon in the tray"));
-    AppendMenuW(m, MF_STRING, ID_SHORTCUTS, T(L"Keyboard shortcuts..."));
-    AppendMenuW(m, MF_STRING, ID_DASHBOARD, T(L"Device dashboard..."));
-    AppendMenuW(m, MF_STRING, ID_REFRESH, T(L"Refresh now"));
-    if (packaged::IsPackaged()) AppendMenuW(m, MF_STRING, ID_AUTOSTART, T(L"Start with Windows (Windows settings)..."));
-    else AppendMenuW(m, MF_STRING | (AutostartEnabled() ? MF_CHECKED : 0), ID_AUTOSTART, T(L"Start with Windows"));
-    AppendMenuW(m, MF_STRING, ID_REPORT, T(L"Request support for a device..."));
-    AppendMenuW(m, MF_STRING, ID_REPORT_BUG, T(L"Report a bug..."));
-    AppendMenuW(m, MF_STRING | (g_autoDetect ? MF_CHECKED : 0), ID_AUTO_DETECT, T(L"Try to read unknown devices (experimental)"));
-    AppendMenuW(m, MF_STRING, ID_SUPPORT, T(L"Support the project..."));
-    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(prefsMenu, MF_STRING, ID_SHORTCUTS, T(L"Keyboard shortcuts..."));
+    icons.Set(prefsMenu, ID_SHORTCUTS, false, 0xE765);  // Keyboard
+    AppendMenuW(prefsMenu, MF_STRING | (g_autoDetect ? MF_CHECKED : 0), ID_AUTO_DETECT, T(L"Try to read unknown devices (experimental)"));
+    AppendMenuW(prefsMenu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(prefsMenu, MF_STRING, ID_REPORT, T(L"Request support for a device..."));
+    icons.Set(prefsMenu, ID_REPORT, false, 0xE897);  // Help
+    AppendMenuW(prefsMenu, MF_STRING, ID_REPORT_BUG, T(L"Report a bug..."));
+    icons.Set(prefsMenu, ID_REPORT_BUG, false, 0xEBE8);  // Bug
+    AppendMenuW(prefsMenu, MF_STRING, ID_SUPPORT, T(L"Support the project..."));
+    icons.Set(prefsMenu, ID_SUPPORT, false, 0xEB51);  // Heart
+    AppendMenuW(prefsMenu, MF_SEPARATOR, 0, nullptr);
     const auto versionLabel = TF(L"Current version: {version}", { { L"version", appversion::wide } });
-    AppendMenuW(m, MF_STRING | MF_GRAYED, 0, versionLabel.c_str());
+    AppendMenuW(prefsMenu, MF_STRING | MF_GRAYED, 0, versionLabel.c_str());
     if (!packaged::IsPackaged()) {  // the Microsoft Store updates the packaged app
-        AppendMenuW(m, MF_STRING | (updates::Busy() ? MF_GRAYED : 0), ID_UPDATE, updates::MenuLabel().c_str());
-        AppendMenuW(m, MF_STRING, ID_INSTALL_OTHER, T(L"Install another version..."));
+        AppendMenuW(prefsMenu, MF_STRING | (updates::Busy() ? MF_GRAYED : 0), ID_UPDATE, updates::MenuLabel().c_str());
+        icons.Set(prefsMenu, ID_UPDATE, false, 0xE777);  // UpdateRestore
+        AppendMenuW(prefsMenu, MF_STRING, ID_INSTALL_OTHER, T(L"Install another version..."));
         UINT updateFlags = MF_STRING | (updates::AutomaticEnabled() ? MF_CHECKED : 0) |
                            (updates::Supported() ? 0 : MF_GRAYED);
-        AppendMenuW(m, updateFlags, ID_AUTO_UPDATE, T(L"Automatically check for updates"));
+        AppendMenuW(prefsMenu, updateFlags, ID_AUTO_UPDATE, T(L"Automatically check for updates"));
     }
+    AppendMenuW(m, MF_POPUP, (UINT_PTR)prefsMenu, menuLabel(L"Preferences & App").c_str());
+    icons.SetLast(m, 0xE713);  // Settings
+
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING, ID_EXIT, T(L"Exit"));
-    icons.Set(m, ID_DASHBOARD, false, 0xF246);       // ViewDashboard
-    icons.Set(m, ID_APP_VOLUMES, false, 0xE767);     // Volume
-    icons.Set(m, ID_SHORTCUTS, false, 0xE765);       // Keyboard
-    icons.Set(m, ID_REFRESH, false, 0xE72C);         // Refresh
-    icons.Set(m, ID_REPORT, false, 0xE897);          // Help
-    icons.Set(m, ID_REPORT_BUG, false, 0xEBE8);      // Bug
-    icons.Set(m, ID_SUPPORT, false, 0xEB51);         // Heart
-    icons.Set(m, ID_UPDATE, false, 0xE777);          // UpdateRestore
-    icons.Set(m, ID_EXIT, false, 0xE711);            // Cancel
+    icons.Set(m, ID_EXIT, false, 0xE711);  // Cancel
     return m;
 }
 

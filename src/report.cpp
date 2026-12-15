@@ -8,6 +8,9 @@
 // What is sent is shown word for word in the window first: the device name, its type, the user's optional
 // name and notes, and a short technical summary (vendor/product id, HID usage pages and report sizes, USB
 // interface classes, the Windows build). No serial numbers, device paths or Bluetooth addresses.
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include "report.h"
 
 #include <commctrl.h>
@@ -26,6 +29,7 @@
 #include "hid.h"
 #include "i18n.h"
 #include "memory_trim.h"
+#include "ui_motion.h"
 
 namespace {
 
@@ -757,13 +761,7 @@ bool LightTheme(const wchar_t* value) {
 // light. The taskbar button's icon follows the taskbar's own theme.
 void ApplyTheme(HWND h) {
     bool lightApps = LightTheme(L"AppsUseLightTheme"), lightTaskbar = LightTheme(L"SystemUsesLightTheme");
-    using SetAttrFn = HRESULT(WINAPI*)(HWND, DWORD, LPCVOID, DWORD);
-    if (HMODULE dwm = LoadLibraryExW(L"dwmapi.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32)) {
-        if (auto fn = (SetAttrFn)GetProcAddress(dwm, "DwmSetWindowAttribute")) {
-            BOOL dark = !lightApps;
-            fn(h, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof(dark));
-        }
-    }
+    ui_motion::ApplyDialogChrome(h, !lightApps);
     HINSTANCE inst = GetModuleHandleW(nullptr);
     auto icon = [&](bool light, int cx, int cy) {
         return (LPARAM)LoadImageW(inst, MAKEINTRESOURCEW(light ? 2 : 1), IMAGE_ICON, GetSystemMetrics(cx),
@@ -772,6 +770,8 @@ void ApplyTheme(HWND h) {
     SendMessageW(h, WM_SETICON, ICON_SMALL, icon(lightApps, SM_CXSMICON, SM_CYSMICON));
     SendMessageW(h, WM_SETICON, ICON_BIG, icon(lightTaskbar, SM_CXICON, SM_CYICON));
 }
+
+ui_motion::DialogFadeIn g_fade;
 
 LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
@@ -782,8 +782,12 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             g_wnd = h;
             ApplyTheme(h);
             CreateControls();
+            g_fade.Begin(h);
             if (!g_bug) StartThread(ScanThread, h);
             return 0;
+        case WM_TIMER:
+            if (g_fade.HandleTimer(h, wp)) return 0;
+            break;
         case WM_CANDIDATES: {
             std::unique_ptr<std::vector<Candidate>> v((std::vector<Candidate>*)lp);
             g_cands = std::move(*v);
@@ -851,6 +855,7 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             SetBkMode((HDC)wp, TRANSPARENT);
             return (LRESULT)GetSysColorBrush(COLOR_WINDOW);
         case WM_DESTROY:
+            g_fade.Stop(h);
             g_wnd = nullptr;
             g_cands.clear();
             g_bugDevices.clear();
