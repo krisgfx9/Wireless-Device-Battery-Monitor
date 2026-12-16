@@ -31,6 +31,7 @@
 #include "voltage_charge.h"
 #include "devices.h"
 #include "drivers/drivers.h"
+#include "drivers/hecate_g5m_pro.h"
 #include "battery_history.h"
 #include "battery_intelligence.h"
 #include "dashboard.h"
@@ -1444,7 +1445,8 @@ void ApplyEntry(TrayEntry& e) {
     Accent accent = AccentFor(s);
     const int warn = device_prefs::WarnLevel(s.key);
     // A coarse level ("Full", "Medium") is drawn as its first letter, never as a made-up number.
-    const std::wstring label = s.connected && s.percent >= 0 ? coarse_level::IconLabel(T(s.levelText)) : std::wstring();
+    const std::wstring label = s.connected && (s.percent >= 0 || (charging && shown < 0))
+                                   ? coarse_level::IconLabel(T(s.levelText)) : std::wstring();
     std::wstring sig = L"w" + std::to_wstring(warn) + L"|" + std::to_wstring(shown) + label + (charging ? L"c" : L"") + (dim ? L"d" : L"") + (g_lightTaskbar ? L"l" : L"k") +
                        L"a" + std::to_wstring((int)accent) + (s.connected ? L"|on" : L"|off") +
                        (g_trayDeviceIcons ? L"|g" + std::to_wstring((int)s.kind) + (s.via == L"Bluetooth" ? L"b" : L"") : L"");
@@ -1526,6 +1528,8 @@ void UpdateWidget() {
         it.percent = DisplayBatteryPercent(*e);
         if (offline) {
             if (it.percent < 0) it.text = L"\u00D7";
+        } else if (it.percent < 0 && e->st.charging) {
+            it.text = T(e->st.levelText);
         } else if (e->st.percent >= 0) {
             // Never present a prediction as a live measurement for asleep, charging or full devices.
             if (g_runtimeWidget && g_recordHistory && !batteryOnly && !e->st.asleep &&
@@ -1886,7 +1890,8 @@ void OnResults(std::vector<DeviceStatus>& results) {
         const bool batteryOnly = device_prefs::BatteryOnly(s.key);  // nothing recorded or worked out for it
         if (g_recordHistory && !batteryOnly && s.connected && !s.asleep && s.percent >= 0)
             battery_history::Observe(s.key, s.percent, s.charging);
-        if (g_recordHistory && !batteryOnly && !g_demo) battery_intelligence::ObserveDevice(s, (int64_t)time(nullptr));  // charging sessions (PR #3946)
+        if (g_recordHistory && !batteryOnly && !g_demo)
+            battery_intelligence::ObserveDevice(s, (int64_t)time(nullptr), previousPercent);
         bool limit = !IsHidden(s.key) && alerts::ShouldNotifyChargeLimit(s, g_chargeLimit, previousPercent, e.limitWarned);
         if (s.connected && !s.asleep && !batteryOnly) charge::Observe(e.charge, s.charging, s.percent, (int64_t)time(nullptr));
         bool shortRuntime = false;
@@ -3742,6 +3747,7 @@ void UpdateEventSources() {
 
 DWORD WINAPI Worker(LPVOID) {
     refresh_policy::Monitor monitor;
+    hecate::Dual8kReconnect dual8k;
     monitor.BeginStartup();
     HANDLE events[2] = { g_stopEvt, g_refreshEvt };
     for (;;) {
@@ -3763,6 +3769,7 @@ DWORD WINAPI Worker(LPVOID) {
         auto* v = new std::vector<DeviceStatus>(g_demo ? DemoDevices() : PollWithRetry());
         TracePoll(*v);
         DWORD delay = monitor.DelayAfterPoll(*v, g_pollIntervalMs);
+        if (DWORD retry = dual8k.Filter(*v, GetTickCount64())) delay = std::min(delay, retry);
         if (!PostMessageW(g_hwnd, WM_RESULTS, 0, (LPARAM)v)) delete v;
         // Idle-aware mode slices the active wait too: a user who stops right after a poll must
         // be noticed within 1 s, otherwise that scheduled poll could wake the display again.
@@ -4033,7 +4040,7 @@ std::wstring ListAsText(const std::vector<DeviceStatus>& list) {
         WidgetItem it;
         it.kind = e->st.kind;
         it.percent = e->st.connected ? e->st.percent : -1;
-        if (e->st.percent >= 0) it.text = e->st.levelText;
+        if (e->st.percent >= 0 || e->st.charging) it.text = e->st.levelText;
         it.charging = e->st.connected && !e->st.asleep && e->st.charging;
         it.dim = ShouldDim(e->st);
         it.low = !it.charging && it.percent >= 0 && it.percent <= LOW_BATTERY;
@@ -4100,7 +4107,7 @@ int ListToConsole(bool dump, bool text = false) {
         else line += L"unknown";
         if (!s.detail.empty()) line += L" (" + s.detail + L")";
         if (s.full || (s.charging && s.percent >= 100)) line += L", fully charged";
-        else if (s.charging) line += L", charging";
+        else if (s.charging && s.levelText != L"charging") line += L", charging";
         if (!s.note.empty() && s.percent < 0) line += L", " + s.note;
         if (s.millivolts) line += L", " + std::to_wstring(s.millivolts) + L" mV";
         write(line + L"   (" + s.key + L")\n");
