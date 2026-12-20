@@ -54,6 +54,8 @@ Battery levels of your wireless mouse, headset, keyboard and controller, right o
 
 **Moving the strip:** drag it anywhere on any taskbar, for example from next to the clock to the left end, or onto another monitor's taskbar. It snaps to the nearest free spot there (never over the tray, the task buttons or other widgets) and stays there after a restart (`WidgetAlong`). Dropped on another monitor's taskbar, it moves to that monitor (*Show the widget on* follows), and the main taskbar shows it while that monitor is unplugged. Let go anywhere else and it goes back. A spot chosen under *Position on the taskbar*, or one of the left-end options, replaces the dragged spot.
 
+**Other taskbar widgets:** on Windows 11 the strip next to the clock follows the [Taskbar Widgets protocol](https://github.com/Tsprnay/taskbar-widgets-protocol), so apps that support it (for example [Barograph](https://github.com/Tsprnay/barograph)) stand beside it without overlapping, in the order set in `HKCU\Software\TaskbarWidgets\v1\Order`. A dragged or far-left strip, a `TaskbarOffset`, a vertical taskbar and Windows 10 keep the usual placement.
+
 **Custom device names:** open the device submenu and select *Rename device...* to set a name
 (up to 64 characters). The name is shown in the taskbar widget's tooltip/caption,
 tray tooltip and notifications, and the device menu. Use *Reset to original name*
