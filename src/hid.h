@@ -58,6 +58,8 @@ public:
     void Close();
 #ifdef _WIN32
     bool ok() const { return h_ != INVALID_HANDLE_VALUE; }
+#elif defined(__APPLE__)
+    bool ok() const { return impl_ != nullptr || fd_ >= 0; }
 #else
     bool ok() const { return fd_ >= 0; }
 #endif
@@ -88,6 +90,9 @@ private:
 #ifdef _WIN32
     HANDLE h_ = INVALID_HANDLE_VALUE;
     bool overlapped_ = false;
+#elif defined(__APPLE__)
+    int fd_ = -1;          // retained for existing #ifndef _WIN32 unit-test mocks that set fd_ = 1
+    void* impl_ = nullptr; // opaque MacHidSession* owned by hid_macos.mm
 #else
     int fd_ = -1;  // /dev/hidrawN
 #endif
@@ -103,3 +108,7 @@ int Interpolate(int mv, const int* mvTable, const int* pctTable, int n);
 DeviceKind GuessKind(const std::wstring& name);
 // Device type from the top-level collections a device exposes (mouse > gamepad > keyboard).
 DeviceKind KindFromCollections(const std::vector<HidColl>& all, USHORT vid, USHORT pid);
+std::wstring HidContainer(const std::wstring& path);
+#ifdef __APPLE__
+std::wstring DumpMacosExtras();
+#endif

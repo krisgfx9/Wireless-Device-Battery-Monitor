@@ -7,6 +7,12 @@
 #include <cassert>
 #include <cstdio>
 #include <map>
+#ifndef _WIN32
+#include <cstdlib>
+#include <fstream>
+#include <sstream>
+#include <sys/stat.h>
+#endif
 
 static int compxQueries, raigorQueries, nordicQueries, blkQueries, raceQueries, driverCoreQueries, evisionQueries, bitmouseQueries, semicoQueries, telinkQueries, yjxQueries, sinowealthQueries, icarusQueries, cbmouseQueries, holtekQueries, launcherQueries, nuphyQueries, xiberiaQueries;
 static bool deviceAnswers = true;
@@ -181,6 +187,7 @@ static PollContext Poll(std::vector<HidColl> collections) {
 }
 
 std::string ReadState(const std::wstring& sandbox) {
+#ifdef _WIN32
     const std::wstring path = sandbox + L"\\WirelessBattery\\autodetect2.tsv";
     HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
     if (file == INVALID_HANDLE_VALUE) return {};
@@ -189,6 +196,14 @@ std::string ReadState(const std::wstring& sandbox) {
     ReadFile(file, buffer, sizeof(buffer) - 1, &bytesRead, nullptr);
     CloseHandle(file);
     return std::string(buffer, bytesRead);
+#else
+    const std::string path = WideToUtf8(sandbox) + "/WirelessBattery/autodetect2.tsv";
+    std::ifstream file(path, std::ios::binary);
+    if (!file.is_open()) return {};
+    std::ostringstream ss;
+    ss << file.rdbuf();
+    return ss.str();
+#endif
 }
 
 int main() {
@@ -199,11 +214,21 @@ int main() {
     assert(autodetect::NeverProbe(0x3554, 0xFA09) && autodetect::NeverProbe(0x3554, 0xFB40));
     assert(autodetect::NeverProbe(0x1915, 0xAC0B));
     // The pass keeps its memory in %LOCALAPPDATA%\WirelessBattery: use a fresh folder, never the real one.
+#ifdef _WIN32
     wchar_t temp[MAX_PATH] = {};
     GetTempPathW(MAX_PATH, temp);
     const std::wstring sandbox = std::wstring(temp) + L"autodetect_test_" + std::to_wstring(GetTickCount64());
     CreateDirectoryW(sandbox.c_str(), nullptr);
     SetEnvironmentVariableW(L"LOCALAPPDATA", sandbox.c_str());
+#else
+    const char* tmpEnv = std::getenv("TMPDIR");
+    std::string tmpDir = (tmpEnv && *tmpEnv) ? tmpEnv : "/tmp";
+    while (tmpDir.size() > 1 && tmpDir.back() == '/') tmpDir.pop_back();
+    const std::string sandboxUtf8 = tmpDir + "/autodetect_test_" + std::to_string(GetTickCount64());
+    ::mkdir(sandboxUtf8.c_str(), 0755);
+    ::setenv("LOCALAPPDATA", sandboxUtf8.c_str(), 1);
+    const std::wstring sandbox = Utf8ToWide(sandboxUtf8);
+#endif
 
     // Off by default: nothing is probed until the user turns it on.
     {
@@ -518,6 +543,7 @@ int main() {
         compxSilent = false;
     }
     {   // What was learned is on disk.
+#ifdef _WIN32
         const std::wstring path = sandbox + L"\\WirelessBattery\\autodetect2.tsv";
         HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
         assert(file != INVALID_HANDLE_VALUE);
@@ -526,6 +552,14 @@ int main() {
         ReadFile(file, buffer, sizeof(buffer) - 1, &bytesRead, nullptr);
         CloseHandle(file);
         const std::string content(buffer, bytesRead);
+#else
+        const std::string path = WideToUtf8(sandbox) + "/WirelessBattery/autodetect2.tsv";
+        std::ifstream file(path, std::ios::binary);
+        assert(file.is_open());
+        std::ostringstream ss;
+        ss << file.rdbuf();
+        const std::string content = ss.str();
+#endif
         assert(content.find("compx:3738:00B0\t1\t") != std::string::npos);
         // Misses are never written to disk, so 32C2:0018 is absent even before any replug.
         assert(content.find("raigor:32C2:0018") == std::string::npos);

@@ -1,3 +1,5 @@
+#ifdef _WIN32
+
 #include "hid_listener.h"
 
 namespace {
@@ -138,3 +140,5 @@ void HidEventListener::OnReport(const Reader& r, DWORD n) {
     }
     if (change) sink_->RequestRefresh(r.decoder->SettleMs());
 }
+
+#endif  // _WIN32

@@ -1,0 +1,254 @@
+# Native macOS build for BatteryHub.app (Apple Clang, GNU Make, system frameworks only).
+# Run via ./build-macos.sh or `make -f macos/Makefile.macos [all|test|verify|clean]`.
+
+CXX      ?= clang++
+ARCH     := $(shell uname -m)
+WB_VERSION ?= 1.0.0
+WB_CHANNEL ?= stable
+ifeq ($(WB_CHANNEL),stable)
+    WB_OFFICIAL_RELEASE := 1
+else
+    WB_OFFICIAL_RELEASE := 0
+endif
+
+WB_VERSION_PARTS := $(subst ., ,$(WB_VERSION))
+WB_VERSION_MAJOR := $(word 1,$(WB_VERSION_PARTS))
+WB_VERSION_MINOR := $(word 2,$(WB_VERSION_PARTS))
+WB_VERSION_PATCH := $(word 3,$(WB_VERSION_PARTS))
+
+COMMON_FLAGS := -std=c++17 -arch $(ARCH) -mmacosx-version-min=13.0 -O2 -Wall -Wno-missing-field-initializers -Isrc -Ibuild
+CXXFLAGS     ?= $(COMMON_FLAGS)
+OBJCXXFLAGS  ?= $(COMMON_FLAGS) -fobjc-arc
+
+FRAMEWORKS := \
+    -framework AppKit \
+    -framework Foundation \
+    -framework CoreGraphics \
+    -framework ImageIO \
+    -framework IOKit \
+    -framework CoreFoundation \
+    -framework IOBluetooth \
+    -framework CoreBluetooth \
+    -framework CoreAudio \
+    -framework AudioToolbox \
+    -framework UserNotifications \
+    -framework ServiceManagement \
+    -framework Carbon
+
+EXCLUDED_DRIVERS := \
+    src/drivers/airpods.cpp \
+    src/drivers/airpods_aap.cpp \
+    src/drivers/armorx.cpp \
+    src/drivers/atk_serial.cpp \
+    src/drivers/ble_adverts.cpp \
+    src/drivers/fastpair.cpp \
+    src/drivers/galaxy_buds.cpp \
+    src/drivers/gamesir_ble.cpp \
+    src/drivers/generic.cpp \
+    src/drivers/headsetcontrol.cpp \
+    src/drivers/hid_battery_class.cpp \
+    src/drivers/huawei_freebuds.cpp \
+    src/drivers/jbl_speaker.cpp \
+    src/drivers/logitech_g435_0acb.cpp \
+    src/drivers/logitech_g435_jieli.cpp \
+    src/drivers/marshall.cpp \
+    src/drivers/moto_buds.cpp \
+    src/drivers/nothing_ear.cpp \
+    src/drivers/phonelink.cpp \
+    src/drivers/razer_kraken_v3pro.cpp \
+    src/drivers/sony_headphones.cpp \
+    src/drivers/soundcore.cpp \
+    src/drivers/xinput.cpp
+
+DRIVERS := $(sort $(filter-out $(EXCLUDED_DRIVERS),$(wildcard src/drivers/*.cpp)))
+
+SHARED_CORE := \
+    src/brands.cpp \
+    src/labels.cpp \
+    src/update_core.cpp \
+    src/status_json.cpp \
+    src/battery_intelligence.cpp
+
+MACOS_SRC := $(sort $(wildcard src/macos/*.mm))
+
+OBJ_CPP := $(patsubst src/%.cpp,build/macos/obj/%.o,$(SHARED_CORE) $(DRIVERS))
+OBJ_MM  := $(patsubst src/macos/%.mm,build/macos/obj/macos/%.o,$(MACOS_SRC))
+OBJS    := $(OBJ_CPP) $(OBJ_MM)
+
+APP_BUNDLE  := build/macos/BatteryHub.app
+APP_BIN     := $(APP_BUNDLE)/Contents/MacOS/BatteryHub
+APP_PLIST   := $(APP_BUNDLE)/Contents/Info.plist
+APP_ICNS    := $(APP_BUNDLE)/Contents/Resources/AppIcon.icns
+APP_LANG_DIR := $(APP_BUNDLE)/Contents/Resources/lang
+LANG_FILES  := $(wildcard lang/*.txt)
+
+.DEFAULT_GOAL := all
+
+all: $(APP_BUNDLE)
+
+build/version.h: cmake/version.h.in
+	@mkdir -p build
+	sed -e 's/@WB_VERSION_MAJOR@/$(WB_VERSION_MAJOR)/g' \
+	    -e 's/@WB_VERSION_MINOR@/$(WB_VERSION_MINOR)/g' \
+	    -e 's/@WB_VERSION_PATCH@/$(WB_VERSION_PATCH)/g' \
+	    -e 's/@WB_VERSION@/$(WB_VERSION)/g' \
+	    -e 's/@WB_CHANNEL@/$(WB_CHANNEL)/g' \
+	    -e 's/@WB_OFFICIAL_RELEASE@/$(WB_OFFICIAL_RELEASE)/g' \
+	    $< > $@
+
+build/macos/AppIcon.icns: res/app.ico
+	@mkdir -p build/macos/AppIcon.iconset
+	sips -s format png $< --out build/macos/AppIcon.base.png >/dev/null
+	sips -z 16 16     build/macos/AppIcon.base.png --out build/macos/AppIcon.iconset/icon_16x16.png >/dev/null
+	sips -z 32 32     build/macos/AppIcon.base.png --out build/macos/AppIcon.iconset/icon_16x16@2x.png >/dev/null
+	sips -z 32 32     build/macos/AppIcon.base.png --out build/macos/AppIcon.iconset/icon_32x32.png >/dev/null
+	sips -z 64 64     build/macos/AppIcon.base.png --out build/macos/AppIcon.iconset/icon_32x32@2x.png >/dev/null
+	sips -z 128 128   build/macos/AppIcon.base.png --out build/macos/AppIcon.iconset/icon_128x128.png >/dev/null
+	sips -z 256 256   build/macos/AppIcon.base.png --out build/macos/AppIcon.iconset/icon_128x128@2x.png >/dev/null
+	sips -z 256 256   build/macos/AppIcon.base.png --out build/macos/AppIcon.iconset/icon_256x256.png >/dev/null
+	sips -z 512 512   build/macos/AppIcon.base.png --out build/macos/AppIcon.iconset/icon_256x256@2x.png >/dev/null
+	sips -z 512 512   build/macos/AppIcon.base.png --out build/macos/AppIcon.iconset/icon_512x512.png >/dev/null
+	sips -z 1024 1024 build/macos/AppIcon.base.png --out build/macos/AppIcon.iconset/icon_512x512@2x.png >/dev/null
+	iconutil -c icns build/macos/AppIcon.iconset -o $@
+	rm -rf build/macos/AppIcon.iconset build/macos/AppIcon.base.png
+
+build/macos/obj/%.o: src/%.cpp build/version.h
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) -c $< -o $@
+
+build/macos/obj/macos/%.o: src/macos/%.mm build/version.h
+	@mkdir -p $(dir $@)
+	$(CXX) $(OBJCXXFLAGS) -c $< -o $@
+
+build/macos/BatteryHub: $(OBJS)
+	@mkdir -p $(dir $@)
+	$(CXX) -std=c++17 -arch $(ARCH) -mmacosx-version-min=13.0 -fobjc-arc $^ -o $@ $(FRAMEWORKS)
+
+$(APP_BUNDLE): build/macos/BatteryHub macos/Info.plist.in build/macos/AppIcon.icns $(LANG_FILES)
+	@mkdir -p $(APP_BUNDLE)/Contents/MacOS $(APP_LANG_DIR)
+	cp build/macos/BatteryHub $(APP_BIN)
+	chmod +x $(APP_BIN)
+	sed -e 's/@WB_VERSION@/$(WB_VERSION)/g' macos/Info.plist.in > $(APP_PLIST)
+	plutil -lint $(APP_PLIST)
+	cp build/macos/AppIcon.icns $(APP_ICNS)
+	cp $(LANG_FILES) $(APP_LANG_DIR)/
+	codesign --force --deep --sign - $(APP_BUNDLE)
+
+# ---- Unit & Integration Tests -------------------------------------------------------------------
+
+TEST_BIN := build/macos/tests
+
+test: build/version.h
+	@mkdir -p $(TEST_BIN)
+	@echo "=== Running portable unit & protocol tests ==="
+	$(CXX) $(CXXFLAGS) tests/alert_rules_test.cpp -o $(TEST_BIN)/alert_rules_test && ./$(TEST_BIN)/alert_rules_test
+	$(CXX) $(CXXFLAGS) tests/armorx_trend_test.cpp -o $(TEST_BIN)/armorx_trend_test && ./$(TEST_BIN)/armorx_trend_test
+	$(CXX) $(CXXFLAGS) tests/autodetect_test.cpp src/drivers/autodetect.cpp -o $(TEST_BIN)/autodetect_test && ./$(TEST_BIN)/autodetect_test
+	$(CXX) $(OBJCXXFLAGS) tests/battery_intelligence_test.cpp src/battery_intelligence.cpp src/macos/storage_macos.mm -o $(TEST_BIN)/battery_intelligence_test -framework AppKit -framework Foundation -framework ImageIO && ./$(TEST_BIN)/battery_intelligence_test
+	$(CXX) $(CXXFLAGS) tests/battery_sanity_test.cpp -o $(TEST_BIN)/battery_sanity_test && ./$(TEST_BIN)/battery_sanity_test
+	$(CXX) $(CXXFLAGS) tests/bloody_protocol_test.cpp -o $(TEST_BIN)/bloody_protocol_test && ./$(TEST_BIN)/bloody_protocol_test
+	$(CXX) $(CXXFLAGS) tests/brands_test.cpp src/brands.cpp -o $(TEST_BIN)/brands_test && ./$(TEST_BIN)/brands_test
+	$(CXX) $(CXXFLAGS) tests/bt_session_gate_test.cpp -o $(TEST_BIN)/bt_session_gate_test && ./$(TEST_BIN)/bt_session_gate_test
+	$(CXX) $(CXXFLAGS) tests/charge_estimate_test.cpp -o $(TEST_BIN)/charge_estimate_test && ./$(TEST_BIN)/charge_estimate_test
+	$(CXX) $(CXXFLAGS) tests/coarse_level_test.cpp -o $(TEST_BIN)/coarse_level_test && ./$(TEST_BIN)/coarse_level_test
+	$(CXX) $(CXXFLAGS) tests/controller_idle_test.cpp -o $(TEST_BIN)/controller_idle_test && ./$(TEST_BIN)/controller_idle_test
+	$(CXX) $(OBJCXXFLAGS) tests/dashboard_model_test.cpp src/battery_intelligence.cpp src/macos/storage_macos.mm -o $(TEST_BIN)/dashboard_model_test -framework AppKit -framework Foundation -framework ImageIO && ./$(TEST_BIN)/dashboard_model_test
+	$(CXX) $(CXXFLAGS) tests/demo_history_test.cpp -o $(TEST_BIN)/demo_history_test && ./$(TEST_BIN)/demo_history_test
+	$(CXX) $(CXXFLAGS) tests/device_aliases_test.cpp -o $(TEST_BIN)/device_aliases_test && ./$(TEST_BIN)/device_aliases_test
+	$(CXX) $(CXXFLAGS) tests/fastpair_stream_test.cpp -o $(TEST_BIN)/fastpair_stream_test && ./$(TEST_BIN)/fastpair_stream_test
+	$(CXX) $(CXXFLAGS) tests/g435_estimate_test.cpp -o $(TEST_BIN)/g435_estimate_test && ./$(TEST_BIN)/g435_estimate_test
+	$(CXX) $(CXXFLAGS) tests/galaxy_buds_protocol_test.cpp -o $(TEST_BIN)/galaxy_buds_protocol_test && ./$(TEST_BIN)/galaxy_buds_protocol_test
+	$(CXX) $(CXXFLAGS) tests/gamesir_ble_protocol_test.cpp -o $(TEST_BIN)/gamesir_ble_protocol_test && ./$(TEST_BIN)/gamesir_ble_protocol_test
+	$(CXX) $(CXXFLAGS) tests/gamesir_sapjoy_protocol_test.cpp src/drivers/gamesir_sapjoy_protocol.cpp -o $(TEST_BIN)/gamesir_sapjoy_protocol_test && ./$(TEST_BIN)/gamesir_sapjoy_protocol_test
+	$(CXX) $(CXXFLAGS) tests/hid_events_test.cpp src/drivers/event_decoders.cpp src/drivers/logitech_events.cpp -o $(TEST_BIN)/hid_events_test && ./$(TEST_BIN)/hid_events_test
+	$(CXX) $(CXXFLAGS) tests/history_model_test.cpp -o $(TEST_BIN)/history_model_test && ./$(TEST_BIN)/history_model_test
+	$(CXX) $(CXXFLAGS) tests/hotkey_model_test.cpp -o $(TEST_BIN)/hotkey_model_test && ./$(TEST_BIN)/hotkey_model_test
+	$(CXX) $(CXXFLAGS) tests/huawei_freebuds_protocol_test.cpp -o $(TEST_BIN)/huawei_freebuds_protocol_test && ./$(TEST_BIN)/huawei_freebuds_protocol_test
+	$(CXX) $(CXXFLAGS) tests/incott_protocol_test.cpp -o $(TEST_BIN)/incott_protocol_test && ./$(TEST_BIN)/incott_protocol_test
+	$(CXX) $(CXXFLAGS) tests/jbl_speaker_protocol_test.cpp -o $(TEST_BIN)/jbl_speaker_protocol_test && ./$(TEST_BIN)/jbl_speaker_protocol_test
+	$(CXX) $(CXXFLAGS) tests/json_output_test.cpp -o $(TEST_BIN)/json_output_test && ./$(TEST_BIN)/json_output_test
+	$(CXX) $(CXXFLAGS) tests/kysona_hide_test.cpp -o $(TEST_BIN)/kysona_hide_test && ./$(TEST_BIN)/kysona_hide_test
+	$(CXX) $(CXXFLAGS) tests/kysona_not_compx_test.cpp -o $(TEST_BIN)/kysona_not_compx_test && ./$(TEST_BIN)/kysona_not_compx_test
+	$(CXX) $(CXXFLAGS) tests/labels_test.cpp src/labels.cpp -o $(TEST_BIN)/labels_test && ./$(TEST_BIN)/labels_test
+	$(CXX) $(CXXFLAGS) tests/logitech_g435_0adf_test.cpp -o $(TEST_BIN)/logitech_g435_0adf_test && ./$(TEST_BIN)/logitech_g435_0adf_test
+	$(CXX) $(CXXFLAGS) tests/multi_battery_test.cpp -o $(TEST_BIN)/multi_battery_test && ./$(TEST_BIN)/multi_battery_test
+	$(CXX) $(CXXFLAGS) tests/nothing_ear_protocol_test.cpp -o $(TEST_BIN)/nothing_ear_protocol_test && ./$(TEST_BIN)/nothing_ear_protocol_test
+	$(CXX) $(CXXFLAGS) tests/nuphy_protocol_test.cpp -o $(TEST_BIN)/nuphy_protocol_test && ./$(TEST_BIN)/nuphy_protocol_test
+	$(CXX) $(CXXFLAGS) tests/rapoo_protocol_test.cpp -o $(TEST_BIN)/rapoo_protocol_test && ./$(TEST_BIN)/rapoo_protocol_test
+	$(CXX) $(CXXFLAGS) tests/rawm_protocol_test.cpp -o $(TEST_BIN)/rawm_protocol_test && ./$(TEST_BIN)/rawm_protocol_test
+	$(CXX) $(CXXFLAGS) tests/reading_freshness_test.cpp -o $(TEST_BIN)/reading_freshness_test && ./$(TEST_BIN)/reading_freshness_test
+	$(CXX) $(CXXFLAGS) tests/refresh_policy_test.cpp -o $(TEST_BIN)/refresh_policy_test && ./$(TEST_BIN)/refresh_policy_test
+	$(CXX) $(CXXFLAGS) tests/runtime_estimate_test.cpp -o $(TEST_BIN)/runtime_estimate_test && ./$(TEST_BIN)/runtime_estimate_test
+	$(CXX) $(CXXFLAGS) tests/sony_headphones_protocol_test.cpp -o $(TEST_BIN)/sony_headphones_protocol_test && ./$(TEST_BIN)/sony_headphones_protocol_test
+	$(CXX) $(CXXFLAGS) tests/sony_inzone_protocol_test.cpp -o $(TEST_BIN)/sony_inzone_protocol_test && ./$(TEST_BIN)/sony_inzone_protocol_test
+	$(CXX) $(CXXFLAGS) tests/soundcore_protocol_test.cpp -o $(TEST_BIN)/soundcore_protocol_test && ./$(TEST_BIN)/soundcore_protocol_test
+	$(CXX) $(CXXFLAGS) tests/status_json_test.cpp src/status_json.cpp -o $(TEST_BIN)/status_json_test && ./$(TEST_BIN)/status_json_test
+	$(CXX) $(CXXFLAGS) tests/status_json_concurrency_test.cpp src/status_json.cpp -o $(TEST_BIN)/status_json_concurrency_test && ./$(TEST_BIN)/status_json_concurrency_test
+	$(CXX) $(CXXFLAGS) tests/update_core_test.cpp src/update_core.cpp -o $(TEST_BIN)/update_core_test && ./$(TEST_BIN)/update_core_test
+	$(CXX) $(CXXFLAGS) tests/voltage_charge_test.cpp -o $(TEST_BIN)/voltage_charge_test && ./$(TEST_BIN)/voltage_charge_test
+	$(CXX) $(CXXFLAGS) tests/xenta_protocol_test.cpp src/drivers/xenta_protocol.cpp -o $(TEST_BIN)/xenta_protocol_test && ./$(TEST_BIN)/xenta_protocol_test
+	$(CXX) $(CXXFLAGS) tests/app_volume_test.cpp -o $(TEST_BIN)/app_volume_test && ./$(TEST_BIN)/app_volume_test
+	@echo "=== Running macOS HID backend tests ==="
+	$(CXX) $(OBJCXXFLAGS) tests/macos_hid_test.mm -o $(TEST_BIN)/macos_hid_test -framework Foundation -framework IOKit -framework CoreFoundation && ./$(TEST_BIN)/macos_hid_test
+	@echo "=== Running macOS mocked driver integration tests ==="
+	$(CXX) $(CXXFLAGS) tests/macos_drivers_mock_test.cpp \
+	    src/drivers/alienware.cpp src/drivers/corsair.cpp src/drivers/logitech.cpp \
+	    src/drivers/logitech_centurion.cpp src/drivers/logitech_g735.cpp \
+	    src/drivers/pulsar.cpp src/drivers/nuphy.cpp src/drivers/razer_headset.cpp \
+	    src/drivers/steelseries.cpp src/drivers/eightbitdo.cpp src/drivers/playstation.cpp \
+	    src/drivers/keychron.cpp src/drivers/rog.cpp src/drivers/atk_mercury.cpp \
+	    src/drivers/endgame_we.cpp src/drivers/unsupported.cpp \
+	    -o $(TEST_BIN)/macos_drivers_mock_test && ./$(TEST_BIN)/macos_drivers_mock_test
+	@echo "=== Running macOS storage & core services tests ==="
+	$(CXX) $(OBJCXXFLAGS) tests/macos_storage_test.mm \
+	    src/macos/storage_macos.mm src/macos/hotkeys_macos.mm \
+	    src/battery_intelligence.cpp src/status_json.cpp \
+	    -o $(TEST_BIN)/macos_storage_test -framework AppKit -framework Foundation -framework ImageIO -framework Carbon \
+	    && ./$(TEST_BIN)/macos_storage_test
+	@echo "=== All tests passed ==="
+
+verify: $(APP_BUNDLE)
+	@echo "=== Verifying native architecture ==="
+	@archs="$$(lipo -archs $(APP_BIN))"; \
+	echo "lipo -archs: $$archs"; \
+	test "$$archs" = "$(ARCH)"
+	@echo "=== Verifying zero third-party linkage ==="
+	@otool -L $(APP_BIN)
+	@bad="$$(otool -L $(APP_BIN) | tail -n +2 | awk '{print $$1}' | grep -vE '^(/System/Library/|/usr/lib/)' || true)"; \
+	if [ -n "$$bad" ]; then echo "ERROR: non-system libraries found: $$bad"; exit 1; fi
+	@echo "=== Verifying Info.plist & code signature ==="
+	plutil -lint $(APP_PLIST)
+	codesign --verify --strict --verbose=2 $(APP_BUNDLE)
+	@echo "=== Verifying CLI flags ==="
+	$(APP_BIN) --help >/dev/null
+	$(APP_BIN) --list --demo | grep -q "Razer DeathAdder V3 Pro"
+	@json_out="$$($(APP_BIN) --json --demo)"; \
+	echo "$$json_out" | grep -q '"key":"razer:demo"'; \
+	echo "$$json_out" | grep -q '"key":"demo:offline-receiver"'
+	$(APP_BIN) --text --demo | grep -q "Razer DeathAdder V3 Pro"
+	$(APP_BIN) --dump >/dev/null
+	@echo "=== Verifying live .app --demo & isolated sandbox lifecycle ==="
+	@SANDBOX="$$(mktemp -d)"; \
+	trap 'rm -rf "$$SANDBOX"' EXIT; \
+	HOME="$$SANDBOX" $(APP_BIN) --demo >/dev/null 2>&1 & \
+	DEMO_PID=$$!; \
+	sleep 2; \
+	kill -0 $$DEMO_PID; \
+	test ! -f "$$SANDBOX/Library/Application Support/WirelessBattery/status.json"; \
+	HOME="$$SANDBOX" $(APP_BIN) --quit; \
+	wait $$DEMO_PID; \
+	HOME="$$SANDBOX" $(APP_BIN) >/dev/null 2>&1 & \
+	APP_PID=$$!; \
+	sleep 2; \
+	kill -0 $$APP_PID; \
+	HOME="$$SANDBOX" $(APP_BIN) >/dev/null 2>&1; \
+	test -f "$$SANDBOX/Library/Application Support/WirelessBattery/status.json"; \
+	HOME="$$SANDBOX" $(APP_BIN) --quit; \
+	wait $$APP_PID; \
+	test ! -f "$$SANDBOX/Library/Application Support/WirelessBattery/status.json"
+	@echo "=== All verification checks passed ==="
+
+clean:
+	rm -rf build/macos build/version.h
+
+.PHONY: all test verify clean

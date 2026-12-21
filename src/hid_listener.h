@@ -6,7 +6,11 @@
 //
 // Each open handle gets its own copy of every input report, so listening takes nothing away from
 // the poller or from vendor software. Nothing is ever written to a device.
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include "platform_compat.h"
+#endif
 
 #include <functional>
 #include <memory>
@@ -30,17 +34,24 @@ public:
     void DevicesChanged() override;
 
 private:
+#ifdef _WIN32
     struct Reader;
     static DWORD WINAPI ThreadMain(LPVOID self);
     void Run();
     void Reopen();
     void CloseAll();
     void OnReport(const Reader& r, DWORD n);
+#endif
 
     std::vector<std::unique_ptr<IHidEventDecoder>> decoders_;
     SignalEdges edges_;  // survives Reopen, so a reopened device's first repeat is not news
     Log log_;
     IRefreshSink* sink_ = nullptr;
+#ifdef _WIN32
     HANDLE thread_ = nullptr, stop_ = nullptr, rescan_ = nullptr;
     std::vector<std::unique_ptr<Reader>> readers_;  // touched only by the listener thread
+#elif defined(__APPLE__)
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+#endif
 };
