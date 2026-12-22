@@ -88,14 +88,30 @@ namespace {
 
 struct Receiver {
     USHORT vid, pid;
-    const wchar_t* name = nullptr;  // for receivers whose keyboard the request names
 };
-const Receiver kReceivers[] = { { 0x3554, 0xFA09 }, { 0x3554, 0xFB40 }, { 0x41E4, 0x2001 }, { 0x41E4, 0x2004 }, { 0x05AC, 0x024F }, { 0x3554, 0xFA08 },
-                                { 0x3837, 0x201B, L"MCHOSE G87 V2" }, { 0x258A, 0x01BB, L"MCHOSE Z75S" },
-                                { 0x258A, 0x0150, L"Royal Kludge RK-S98" }, { 0x258A, 0x0148, L"Royal Kludge RK-M75" },
-                                { 0x258A, 0x0233, L"Wireless keyboard" },
-                                { 0x258A, 0x01E4, L"LORGAR KBP70TKLW" }, { 0x379A, 0xA009, L"HELLYBERRY HK75PW" },
-                                { 0x379A, 0xA006, L"HELLYBERRY HK75WL" } };
+const Receiver kReceivers[] = { { 0x3554, 0xFA09 }, { 0x3554, 0xFB40 }, { 0x41E4, 0x2001 }, { 0x41E4, 0x2004 }, { 0x05AC, 0x024F }, { 0x3554, 0xFA08 }, { 0x3837, 0x201B }, { 0x258A, 0x01BB }, { 0x258A, 0x0150 }, { 0x258A, 0x0148 }, { 0x258A, 0x0233 }, { 0x258A, 0x01E4 }, { 0x379A, 0xA009 }, { 0x379A, 0xA006 } };
+
+// Names for receivers whose keyboard the device request names.
+struct ReceiverName {
+    USHORT vid, pid;
+    const wchar_t* name;
+};
+const ReceiverName kReceiverNames[] = {
+    { 0x3837, 0x201B, L"MCHOSE G87 V2" },
+    { 0x258A, 0x01BB, L"MCHOSE Z75S" },
+    { 0x258A, 0x0150, L"Royal Kludge RK-S98" },
+    { 0x258A, 0x0148, L"Royal Kludge RK-M75" },
+    { 0x258A, 0x0233, L"Wireless keyboard" },
+    { 0x258A, 0x01E4, L"LORGAR KBP70TKLW" },
+    { 0x379A, 0xA009, L"HELLYBERRY HK75PW" },
+    { 0x379A, 0xA006, L"HELLYBERRY HK75WL" },
+};
+
+const wchar_t* RequestedName(USHORT vid, USHORT pid) {
+    for (const ReceiverName& r : kReceiverNames)
+        if (r.vid == vid && r.pid == pid) return r.name;
+    return nullptr;
+}
 
 // 05AC:024F is shared with the SONiX dongles (sonix.cpp), so only the MCHOSE layout is accepted there.
 bool IsAppleId(USHORT vid, USHORT pid) { return vid == 0x05AC && pid == 0x024F; }
@@ -594,8 +610,8 @@ void PollAula(PollContext& ctx) {
             s.key = L"aula:" + Hex4(vid) + L":" + Hex4(pid);
             if (model)
                 s.name = model;
-            else if (kReceivers[i].name)
-                s.name = kReceivers[i].name;
+            else if (const wchar_t* requested = RequestedName(vid, pid))
+                s.name = requested;
             else if (IsAppleId(vid, pid) && !generic && !product.empty())
                 s.name = product;  // a product string that names the keyboard, as M HUB's getDevName uses
             else
