@@ -10,8 +10,7 @@ namespace taskbar_protocol {
 namespace {
 
 constexpr char kId[] = "krisgfx9.batteryhub";
-constexpr DWORD kTickMs = 1000;         // the tray moves without notice; SPEC.md asks for a look every 2 s
-constexpr ULONGLONG kMeasureMs = 5000;  // how often the leader measures the free space (SPEC.md section 7.4)
+constexpr DWORD kTickMs = 1000;  // the tray moves without notice; SPEC.md asks for a look every 2 s
 
 struct Result {
     Spot spot = Spot::Unknown;
@@ -22,12 +21,6 @@ struct Result {
 struct Want {
     std::string monitor;  // the protocol's name of the bar's monitor
     uint32_t width;       // logical pixels (96 DPI)
-};
-
-struct Measured {
-    ULONGLONG at = 0;
-    int32_t tray = 0;
-    uint32_t space = 0, reserved = 0;
 };
 
 SRWLOCK g_lock = SRWLOCK_INIT;
@@ -50,7 +43,7 @@ DWORD WINAPI Run(void* param) {
     tbw_widget w;
     if (tbw_register(&w, kId) != 0) return 0;
     std::map<std::string, uint32_t> given;
-    std::map<HWND, Measured> measured;
+    std::map<HWND, tbw_measurer> measurers;
     for (;;) {
         std::map<std::string, uint32_t> wants;
         AcquireSRWLockShared(&g_lock);
@@ -72,7 +65,7 @@ DWORD WINAPI Run(void* param) {
         tbw_taskbar bars[16];
         const int n = tbw_taskbars(bars, 16);
         std::map<HWND, Result> spots;
-        std::map<HWND, Measured> kept;
+        std::map<HWND, tbw_measurer> kept;
         for (int i = 0; i < n; i++) {
             const tbw_taskbar& bar = bars[i];
             if (!given.count(bar.monitor)) continue;
@@ -85,19 +78,13 @@ DWORD WINAPI Run(void* param) {
             bool hasTray = tbw_tray_left(&bar, &tray) != 0;
             // The leader measures for everyone. Without a TrayNotifyWnd (secondary Windows 11 taskbars) only a
             // measure finds the clock, so the strip needs one there too.
-            auto it = measured.find(bar.hwnd);
             if (leader || (!hasTray && place == TBW_AT)) {
-                if (it == measured.end() || GetTickCount64() - it->second.at >= kMeasureMs) {
-                    Measured m;
-                    if (tbw_measure(&bar, &s, &m.tray, &m.space, &m.reserved)) {
-                        m.at = GetTickCount64();
-                        it = measured.insert_or_assign(bar.hwnd, m).first;
-                    }
-                }
-                if (it != measured.end()) {
-                    if (leader) tbw_set_space(&w, bar.monitor, it->second.space, it->second.reserved);
-                    if (!hasTray) tray = it->second.tray, hasTray = true;
-                    kept.insert(*it);
+                tbw_measurer& m = kept[bar.hwnd] = measurers[bar.hwnd];
+                int32_t measuredTray;
+                uint32_t space, reserved;
+                if (tbw_measurer_update(&m, &bar, &s, &measuredTray, &space, &reserved)) {
+                    if (leader) tbw_set_space(&w, bar.monitor, space, reserved);
+                    if (!hasTray) tray = measuredTray, hasTray = true;
                 }
             }
             Result r;
@@ -109,7 +96,7 @@ DWORD WINAPI Run(void* param) {
             }
             spots[bar.hwnd] = r;
         }
-        measured = std::move(kept);
+        measurers = std::move(kept);
 
         AcquireSRWLockExclusive(&g_lock);
         const bool changed = g_generation == generation && spots != g_spots;

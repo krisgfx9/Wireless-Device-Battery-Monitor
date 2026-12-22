@@ -15,6 +15,7 @@
 
        tbw_widget w;
        tbw_taskbar bar;
+       tbw_measurer m = {0};
        tbw_snapshot s;
        tbw_layout l;
        tbw_slot slot;
@@ -27,17 +28,18 @@
        for (;;) {
            tbw_snapshot_read(&w, &s);
            tbw_compute(&s.input, bar.monitor, &l);
-           if (tbw_is_leader(&l, &s.input, w.id) && tbw_measure(&bar, &s, &tray, &space, &reserved))
+           if (tbw_is_leader(&l, &s.input, w.id) &&
+               tbw_measurer_update(&m, &bar, &s, &tray, &space, &reserved))
                tbw_set_space(&w, bar.monitor, space, reserved);
            if (tbw_place(&l, &s.input, w.id, &slot) == TBW_AT && tbw_tray_left(&bar, &tray))
                move the window to tbw_rect(&bar, tray, &slot);
-           tbw_wait(&w, &s, 2000);
+           tbw_wait(&w, &s, 1000);
            tbw_snapshot_free(&s);
        }
 
-   tbw_measure waits for Explorer: call it from a thread that owns no window inside the
-   taskbar. It keeps a UI Automation client for that thread and leaves COM initialized
-   there. Functions that return int give 0 on success or a Win32 error code, except
+   tbw_measure, tbw_fingerprint and tbw_measurer_update wait for Explorer: call them from a
+   thread that owns no window inside the taskbar. They keep a UI Automation client for that
+   thread and leave COM initialized there. Functions that return int give 0 on success or a Win32 error code, except
    where noted. */
 
 #ifndef TASKBAR_WIDGETS_H
@@ -172,6 +174,16 @@ typedef struct tbw_taskbar {
     char monitor[TBW_MAX_MONITOR + 1];
 } tbw_taskbar;
 
+/* When one taskbar was measured last and what came out. Start with zeros. Keep one for each
+   taskbar, on the thread that measures. */
+typedef struct tbw_measurer {
+    uint64_t fingerprint;
+    ULONGLONG at;
+    int started, again, found;
+    int32_t tray_left;
+    uint32_t space, reserved;
+} tbw_measurer;
+
 /* Creates the protocol key if needed and writes Pid and Started. */
 int tbw_register(tbw_widget *w, const char *id);
 /* Removes Pid and Started and closes the keys. */
@@ -179,7 +191,7 @@ void tbw_unregister(tbw_widget *w);
 /* Logical pixels. Writes only what changed. */
 int tbw_set_width(tbw_widget *w, const char *monitor, uint32_t want, uint32_t min);
 int tbw_remove_monitor(tbw_widget *w, const char *monitor);
-/* What tbw_measure found. Only the leader calls this. Writes only what changed. */
+/* What the leader measured. Only the leader calls this. Writes only what changed. */
 int tbw_set_space(tbw_widget *w, const char *monitor, uint32_t space, uint32_t reserved);
 /* Changes made after this call end the next tbw_wait. */
 int tbw_snapshot_read(tbw_widget *w, tbw_snapshot *s);
@@ -196,6 +208,13 @@ int tbw_tray_left(const tbw_taskbar *bar, int32_t *x);
 /* UI Automation; see the note above. s tells which programs are widgets. 1 on success. */
 int tbw_measure(const tbw_taskbar *bar, const tbw_snapshot *s, int32_t *tray_left, uint32_t *space,
                 uint32_t *reserved);
+/* A cheap summary of what tbw_measure depends on, SPEC.md section 7.4. Where only UI
+   Automation finds the tray, it reads the tray the last tbw_measure on this thread found. */
+uint64_t tbw_fingerprint(const tbw_taskbar *bar, const tbw_snapshot *s);
+/* Calls tbw_measure when the fingerprint changed, a second after such a change, and at least
+   every 30 seconds. Gives the latest result; 0 if there is none yet. */
+int tbw_measurer_update(tbw_measurer *m, const tbw_taskbar *bar, const tbw_snapshot *s, int32_t *tray_left,
+                        uint32_t *space, uint32_t *reserved);
 /* Where a slot goes, screen coordinates. */
 RECT tbw_rect(const tbw_taskbar *bar, int32_t tray_left, const tbw_slot *slot);
 
@@ -1098,6 +1117,56 @@ static TBW__THREAD IUIAutomation *tbw__uia;
 static TBW__THREAD IUIAutomationCondition *tbw__cond;
 static TBW__THREAD IUIAutomationCacheRequest *tbw__cache;
 
+/* The leftmost tray element the last search found on each taskbar. Reading where it is now
+   costs one call, a search costs thousands. */
+typedef struct tbw__tray {
+    HWND bar;
+    IUIAutomationElement *element;
+} tbw__tray;
+
+static TBW__THREAD tbw__tray tbw__trays[TBW_MAX_MONITORS];
+
+/* Takes over the reference to element, which may be 0. */
+static void tbw__keep_tray(HWND bar, IUIAutomationElement *element)
+{
+    tbw__tray *spare = 0;
+    int i;
+    for (i = 0; i < TBW_MAX_MONITORS; i++) {
+        tbw__tray *t = &tbw__trays[i];
+        if (t->element && (t->bar == bar || !IsWindow(t->bar))) {
+            TBW__RELEASE(t->element);
+            t->element = 0;
+        }
+        if (!t->element)
+            spare = t;
+    }
+    if (element && spare) {
+        spare->bar = bar;
+        spare->element = element;
+    } else if (element) {
+        TBW__RELEASE(element);
+    }
+}
+
+static int tbw__kept_tray_left(HWND bar, int32_t *x)
+{
+    RECT r;
+    int i;
+    for (i = 0; i < TBW_MAX_MONITORS; i++) {
+        tbw__tray *t = &tbw__trays[i];
+        if (!t->element || t->bar != bar)
+            continue;
+        if (SUCCEEDED(TBW__COM(t->element, get_CurrentBoundingRectangle, &r)) && r.right > r.left) {
+            *x = r.left;
+            return 1;
+        }
+        /* Gone with the element: the next search finds the tray again. */
+        TBW__RELEASE(t->element);
+        t->element = 0;
+    }
+    return 0;
+}
+
 static int tbw__client(void)
 {
     static const WCHAR *const ids[] = {L"SystemTrayIcon", L"StartButton", L"SearchButton", L"TaskViewButton",
@@ -1151,22 +1220,27 @@ int tbw_measure(const tbw_taskbar *bar, const tbw_snapshot *s, int32_t *tray_lef
     IUIAutomationElement *root = 0;
     IUIAutomationElementArray *all = 0;
     UINT dpi = tbw_taskbar_dpi(bar);
-    LONG tray = LONG_MAX, apps = LONG_MIN;
+    LONG tray, apps = LONG_MIN;
     int32_t fast;
     RECT b, r;
-    int i, n = 0, ok = 0;
+    int i, n = 0, ok = 0, leftmost = -1;
+    LONG left = LONG_MAX;
+    IUIAutomationElement *icon = 0;
 
     if (!tbw__client() || FAILED(TBW__COM(tbw__uia, ElementFromHandle, bar->hwnd, &root)) || !root ||
         FAILED(TBW__COM(root, FindAllBuildCache, TreeScope_Descendants, tbw__cond, tbw__cache, &all)) || !all ||
         FAILED(TBW__COM(all, get_Length, &n)))
         goto done;
 
-    if (tbw_tray_left(bar, &fast))
-        tray = fast;
-    else
-        for (i = 0; i < n; i++)
-            if (tbw__part(all, i, &r) == 1 && r.left < tray)
-                tray = r.left;
+    for (i = 0; i < n; i++)
+        if (tbw__part(all, i, &r) == 1 && r.left < left) {
+            left = r.left;
+            leftmost = i;
+        }
+    if (leftmost >= 0 && FAILED(TBW__COM(all, GetElement, leftmost, &icon)))
+        icon = 0;
+    tbw__keep_tray(bar->hwnd, icon);
+    tray = tbw_tray_left(bar, &fast) ? fast : left;
     GetWindowRect(bar->hwnd, &b);
     if (tray == LONG_MAX)
         tray = b.right - (LONG)((8 * dpi + 48) / 96);
@@ -1186,6 +1260,111 @@ done:
     if (root)
         TBW__RELEASE(root);
     return ok;
+}
+
+static uint64_t tbw__mix(uint64_t x)
+{
+    x ^= x >> 33;
+    x *= 0xff51afd7ed558ccdULL;
+    x ^= x >> 33;
+    x *= 0xc4ceb9fe1a85ec53ULL;
+    return x ^ (x >> 33);
+}
+
+static uint64_t tbw__rect_bits(const RECT *r)
+{
+    uint64_t lr = (uint64_t)(uint32_t)r->left << 32 | (uint32_t)r->right;
+    uint64_t tb = (uint64_t)(uint32_t)r->top << 32 | (uint32_t)r->bottom;
+    return lr ^ tbw__mix(tb);
+}
+
+/* What one window adds to the fingerprint; 0 if the measure does not depend on it. */
+static uint64_t tbw__window_bits(const tbw_snapshot *s, HWND w, int child, const RECT *bar, DWORD explorer)
+{
+    DWORD ex, pid = 0;
+    uint64_t h;
+    RECT r;
+    int i, counts = 0;
+    if (!IsWindowVisible(w))
+        return 0;
+    ex = (DWORD)GetWindowLongW(w, GWL_EXSTYLE);
+    h = tbw__mix((uint64_t)(uintptr_t)w ^ (uint64_t)tbw__cloaked(w) << 63);
+    if ((child || (ex & WS_EX_TOPMOST)) && GetWindowRect(w, &r) && r.left >= bar->left && r.right <= bar->right &&
+        r.top >= bar->top && r.bottom <= bar->bottom) {
+        GetWindowThreadProcessId(w, &pid);
+        counts = pid != explorer;
+        for (i = 0; counts && i < s->pid_count; i++)
+            counts = s->pids[i] != pid;
+        if (counts)
+            h = tbw__mix(h ^ tbw__rect_bits(&r));
+    }
+    if (!child && !(ex & WS_EX_TOOLWINDOW) && (!GetWindow(w, GW_OWNER) || (ex & WS_EX_APPWINDOW))) {
+        h = tbw__mix(h ^ (uint64_t)(uintptr_t)MonitorFromWindow(w, MONITOR_DEFAULTTONULL));
+        counts = 1;
+    }
+    return counts ? h : 0;
+}
+
+uint64_t tbw_fingerprint(const tbw_taskbar *bar, const tbw_snapshot *s)
+{
+    DWORD explorer = 0;
+    int32_t tray;
+    uint64_t h;
+    RECT b;
+    HWND w;
+    int i;
+    memset(&b, 0, sizeof b);
+    GetWindowRect(bar->hwnd, &b);
+    GetWindowThreadProcessId(bar->hwnd, &explorer);
+    h = tbw__mix((uint64_t)(uintptr_t)bar->hwnd);
+    h = tbw__mix(h ^ tbw__rect_bits(&b));
+    h = tbw__mix(h ^ tbw_taskbar_dpi(bar));
+    if (tbw_tray_left(bar, &tray) || tbw__kept_tray_left(bar->hwnd, &tray))
+        h = tbw__mix(h ^ (uint32_t)tray);
+    else
+        h = tbw__mix(~h);
+    /* Sums do not depend on the order: windows that only change places in the Z order do not
+       count. */
+    for (i = 0; i < s->pid_count; i++)
+        h += tbw__mix((uint64_t)s->pids[i] | (uint64_t)1 << 40);
+    for (w = GetWindow(bar->hwnd, GW_CHILD); w; w = GetWindow(w, GW_HWNDNEXT))
+        h += tbw__window_bits(s, w, 1, &b, explorer);
+    w = GetTopWindow(NULL);
+    for (i = 0; w && i < 10000; i++) {
+        h += tbw__window_bits(s, w, 0, &b, explorer);
+        w = GetWindow(w, GW_HWNDNEXT);
+    }
+    return h;
+}
+
+/* Whether to measure now; since: milliseconds since the last measure. Explorer animates new
+   buttons in, so a change is measured once more after a second. */
+static int tbw__due(int started, ULONGLONG since, int changed, int again)
+{
+    return !started || changed || since >= 30000 || (again && since >= 1000);
+}
+
+int tbw_measurer_update(tbw_measurer *m, const tbw_taskbar *bar, const tbw_snapshot *s, int32_t *tray_left,
+                        uint32_t *space, uint32_t *reserved)
+{
+    uint64_t fingerprint = tbw_fingerprint(bar, s);
+    int changed = fingerprint != m->fingerprint;
+    if (tbw__due(m->started, GetTickCount64() - m->at, changed, m->again)) {
+        int ok = tbw_measure(bar, s, &m->tray_left, &m->space, &m->reserved);
+        /* Taken again: measuring finds the tray where only UI Automation does, and something
+           may have changed meanwhile. */
+        m->fingerprint = tbw_fingerprint(bar, s);
+        m->again = changed || !ok || m->fingerprint != fingerprint;
+        m->found |= ok;
+        m->started = 1;
+        m->at = GetTickCount64();
+    }
+    if (!m->found)
+        return 0;
+    *tray_left = m->tray_left;
+    *space = m->space;
+    *reserved = m->reserved;
+    return 1;
 }
 
 RECT tbw_rect(const tbw_taskbar *bar, int32_t tray_left, const tbw_slot *slot)
