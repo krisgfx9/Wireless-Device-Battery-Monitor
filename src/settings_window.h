@@ -1,5 +1,5 @@
 #pragma once
-// BatteryHub's settings: everything the menu does not hold, in a window with eight pages (docs/krispy-style.md).
+// BatteryHub's settings: everything the menu does not hold, in a window with eight pages.
 // The window only lays out and draws rows; main.cpp says what is on a page and what each row does, so a change applies
 // right away and nothing is kept here.
 #include <windows.h>

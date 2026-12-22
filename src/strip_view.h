@@ -1,5 +1,5 @@
 #pragma once
-// Draws the battery strip and its hover card in the three styles (docs/krispy-style.md). No windows and no timers
+// Draws the battery strip and its hover card in the three styles. No windows and no timers
 // here: widget.cpp owns those.
 #include <windows.h>
 

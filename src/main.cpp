@@ -1584,7 +1584,7 @@ void UpdateWidget() {
         }
         if (g_hoverChart && g_recordHistory && !batteryOnly)
             for (const auto& pt : battery_history::Recent(e->st.key, 24)) it.trend.push_back({ pt.secondsAgo, pt.percent });
-        // The redesigned card (docs/krispy-style.md): the state beside the level, then rows of label and value.
+        // The redesigned card: the state beside the level, then rows of label and value.
         it.offline = offline;
         it.asleep = !offline && view.asleep;
         if (const std::wstring& lv = e->st.levelText; Usable(*e, view) && !lv.empty() && lv[0] != L'~')

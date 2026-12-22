@@ -144,7 +144,7 @@ std::wstring FormatRemaining(double hours) {
     return TF(L"~{hours} h", {{L"hours", std::to_wstring(total)}});
 }
 
-// "Battery history - <device>" (docs/krispy-style.md): the period, five numbers, the time left and the chart.
+// "Battery history - <device>": the period, five numbers, the time left and the chart.
 class View : public kwin::Window {
 public:
     bool Start() {

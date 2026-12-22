@@ -754,7 +754,7 @@ bool Update(HWND wnd, const kui::Canvas& cv, const POINT* at) {
 
 std::wstring MonitorId(HWND bar);
 
-// How the strip on `wnd` is drawn (docs/krispy-style.md).
+// How the strip on `wnd` is drawn.
 strip_view::Look LookOf(HWND wnd, bool hover) {
     strip_view::Look l;
     l.style = g_look;

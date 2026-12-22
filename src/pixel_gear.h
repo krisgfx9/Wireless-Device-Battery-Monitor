@@ -1,5 +1,5 @@
 #pragma once
-// The small animated scenes of the Pixel and Christmas styles (docs/krispy-style.md): a device afloat in its battery,
+// The small animated scenes of the Pixel and Christmas styles: a device afloat in its battery,
 // three glasses for earbuds, a pixel chart, the hub's app machines and its town. Drawn in square cells into a
 // kui::Canvas. Nothing here keeps time by itself: the owner steps the state from its own timer, and stops when hidden.
 #include <string>

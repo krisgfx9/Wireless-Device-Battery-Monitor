@@ -1,5 +1,5 @@
 #pragma once
-// A window with the redesigned look (docs/krispy-style.md): its own title bar, painted controls with keyboard focus
+// A window with the redesigned look: its own title bar, painted controls with keyboard focus
 // and names for screen readers, and the moving pixel scenes. The dialogs, the dashboard and the history are made of it.
 #include <windows.h>
 

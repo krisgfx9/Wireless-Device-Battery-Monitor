@@ -36,7 +36,7 @@ struct WidgetItem {
     bool scufOutline = false;   // a SCUF Nemesis Pro: its own controller outline instead of the gamepad glyph
     bool alert = false;         // icon and text in red (microphone muted)
     int clickId = 0;            // reported with a left click on this item (wParam of the click message); 0 = a device
-    // For the redesigned strip and card (docs/krispy-style.md).
+    // For the redesigned strip and card.
     const char* icon = nullptr;       // a kui icon and pixel sprite ("budL", "micoff" ...); null: by the device's kind
     bool asleep = false, offline = false;
     int steps = 0;                    // coarse levels: 1 low, 2 medium, 3 high (0: a real percentage)

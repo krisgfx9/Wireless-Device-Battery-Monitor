@@ -1,5 +1,5 @@
 #pragma once
-// The small pictures of the redesigned look (docs/krispy-style.md): tray icons, the picture beside a notification,
+// The small pictures of the redesigned look: tray icons, the picture beside a notification,
 // and the lines of the game overlay.
 #include <windows.h>
 

@@ -1,5 +1,5 @@
 #pragma once
-// The redesigned pop-up menu (docs/krispy-style.md). It shows an ordinary HMENU, so the code that builds a menu stays
+// The redesigned pop-up menu. It shows an ordinary HMENU, so the code that builds a menu stays
 // as it is; what a Windows menu cannot hold (a second line, a level, a swatch, a scene) is given beside it.
 // People who use a screen reader get the Windows menu, which reads itself out.
 #include <windows.h>
