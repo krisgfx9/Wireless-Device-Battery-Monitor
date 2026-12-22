@@ -191,7 +191,7 @@ struct Paint {
     State& S;
     const Cfg& k;
     Pal p;
-    bool small;
+    bool tiny;
     double T;
 
     double Wave(double x, double a) const { return a * std::sin(x * 0.45 - T * 2.6) + a * 0.5 * std::sin(x * 0.19 + T * 1.3); }
@@ -222,10 +222,10 @@ struct Paint {
             D.Set(sx, y, p.foam);
             if (y > sy - H * 0.7) D.Set(sx + 1, y, p.mid);
         }
-        const int n = small ? 6 : 12;
+        const int n = tiny ? 6 : 12;
         for (int i = 0; i < n; ++i) {
-            const double vx = (i - (n - 1) / 2.0) * (small ? 3 : 4), vy = (small ? 9 : 24) * (0.6 + Hs(i, 5) * 0.6), u = a * 1.4;
-            D.Set(sx + vx * u, sy - vy * u + (small ? 12 : 30) * u * u, p.foam);
+            const double vx = (i - (n - 1) / 2.0) * (tiny ? 3 : 4), vy = (tiny ? 9 : 24) * (0.6 + Hs(i, 5) * 0.6), u = a * 1.4;
+            D.Set(sx + vx * u, sy - vy * u + (tiny ? 12 : 30) * u * u, p.foam);
         }
     }
     Col Ink(char ch) const {
@@ -247,8 +247,8 @@ struct Paint {
         if (!r) r = Find("device");
         int w, h;
         Size(r, w, h);
-        const int bob = Rnd(std::sin(T * 2) * (small ? 0.6 : 1)), x = Rnd(cx - w / 2.0),
-                  y = Rnd(Cl(sy - h * 0.62 + bob, small ? (k.xmas ? 3.0 : 1.0) : 2.0, (double)(D.rows - h - 1)));
+        const int bob = Rnd(std::sin(T * 2) * (tiny ? 0.6 : 1)), x = Rnd(cx - w / 2.0),
+                  y = Rnd(Cl(sy - h * 0.62 + bob, tiny ? (k.xmas ? 3.0 : 1.0) : 2.0, (double)(D.rows - h - 1)));
         Each(r, [&](int i, int j, char ch) {
             D.Set(x + i, y + j, y + j > sy + 1 ? (Hs(i, j) < 0.35 ? p.deep : ch == 'a' || ch == 'w' ? p.b : p.k) : Ink(ch));
         });
@@ -268,7 +268,7 @@ struct Paint {
         }
         if (k.st == St::Low && Fl(T * 2.5) % 2) D.Spr("bang", std::max(1, B.x - 4), std::max(1, B.y), p.foam);
         if (k.st == St::Full)
-            for (int i = 0; i < (small ? 4 : 12); ++i)
+            for (int i = 0; i < (tiny ? 4 : 12); ++i)
                 if ((Fl(T * 3) + i) % 4 == 0) {
                     const int x = Fl(Hs(i, 4) * D.cols), y = Fl(Hs(i, 8) * D.rows * 0.5);
                     D.Set(x, y, p.foam), D.Set(x + 1, y, p.foam), D.Set(x, y + 1, p.foam), D.Set(x - 1, y, p.foam), D.Set(x, y - 1, p.foam);
@@ -276,25 +276,25 @@ struct Paint {
         if (k.st == St::Asleep)
             for (int i = 0; i < 3; ++i) {
                 const double u = std::fmod(T * 0.35 + i / 3.0, 1);
-                D.Text("Z", Rnd(B.x + B.w - 1 + u * (small ? 3 : 9)), Rnd(B.y + 1 - u * (small ? 5 : 16)), u > 0.7 ? p.dark : p.foam);
+                D.Text("Z", Rnd(B.x + B.w - 1 + u * (tiny ? 3 : 9)), Rnd(B.y + 1 - u * (tiny ? 5 : 16)), u > 0.7 ? p.dark : p.foam);
             }
     }
 
     // A device in its battery: the surface is the level, or the last day when there is history.
     void Gear() {
         const int R = D.rows, foot = k.axis ? 9 : 0, bot = R - foot, n = (int)k.hist.size();
-        const double top = small ? R * (k.noSprite ? 0.1 : 0.32) : R * k.top;
+        const double top = tiny ? R * (k.noSprite ? 0.1 : 0.32) : R * k.top;
         auto Y = [&](double v) { return bot - v / 100 * (bot - top); };
         const bool H = n > 1, fore = !k.fore.empty();
         const int nowX = H ? Fl(D.cols * (fore ? 0.55 : 0.8)) : D.cols;
-        const double amp = small || H ? 0.5 : 1.1, shake = k.st == St::Low && Fl(T * 10) % 12 == 0 ? 1 : 0;
+        const double amp = tiny || H ? 0.5 : 1.1, shake = k.st == St::Low && Fl(T * 10) % 12 == 0 ? 1 : 0;
         auto lv = [&](double x) -> double {
             if (!H || x >= nowX) return S.level;
             const double u = std::max(0.0, x) / nowX * (n - 1);
             const int i = Fl(u);
             return k.hist[i] + (k.hist[std::min(n - 1, i + 1)] - k.hist[i]) * (u - i);
         };
-        auto f = [&](double x) { return Rnd(Y(k.st == St::Unknown ? 50 : lv(x)) + Wave(x, amp) + Ripple(x, small ? 1.5 : 3.5) + shake); };
+        auto f = [&](double x) { return Rnd(Y(k.st == St::Unknown ? 50 : lv(x)) + Wave(x, amp) + Ripple(x, tiny ? 1.5 : 3.5) + shake); };
         if (k.st == St::Unknown) {
             for (int x = 0; x < D.cols; ++x)
                 for (int y = f(x); y < bot; ++y)
@@ -327,11 +327,11 @@ struct Paint {
         }
         Jet([&](int x) { return f(x); });
         if (k.noSprite) return;
-        double cx = k.sx >= 0 ? k.sx : H ? nowX : small ? D.cols - 9 : D.cols * 0.68;
-        if (!H && S.mx > -50 && !small) cx += Cl((S.mx - cx) * 0.35, -9.0, 7.0);
+        double cx = k.sx >= 0 ? k.sx : H ? nowX : tiny ? D.cols - 9 : D.cols * 0.68;
+        if (!H && S.mx > -50 && !tiny) cx += Cl((S.mx - cx) * 0.35, -9.0, 7.0);
         const int sy = k.st == St::Steps ? Rnd(bot - (bot - top) * 0.6) : f(Cl(Rnd(cx), 0, D.cols - 1));
-        Marks(Float(k.id, !small, !k.noHat, cx, sy), sy);
-        if (H && S.mx > 0 && S.mx < nowX && !small) Reading(Fl(S.mx), f(Fl(S.mx)), lv(Fl(S.mx)), bot, false);
+        Marks(Float(k.id, !tiny, !k.noHat, cx, sy), sy);
+        if (H && S.mx > 0 && S.mx < nowX && !tiny) Reading(Fl(S.mx), f(Fl(S.mx)), lv(Fl(S.mx)), bot, false);
     }
     void Reading(int x, int y, double v, int bot, bool tall) {  // the level under the mouse
         for (int yy = tall ? 0 : y; yy < bot; yy += 2) D.Set(x, yy, p.ink);
@@ -533,10 +533,10 @@ struct Paint {
             D.ox = D.oy = 0;
             return;
         }
-        const bool sm = small;
-        small = true;
+        const bool sm = tiny;
+        tiny = true;
         Machine(alive ? T : 1.2);
-        small = sm;
+        tiny = sm;
         D.ox = D.oy = 0;
         const double cut = k.st == St::None || k.st == St::Failed ? -1 : k.st == St::Busy ? D.rows * (1 - k.part) : k.st == St::Removing ? D.rows * k.part : 0;
         if (cut != 0)  // grey above the line: that much is not installed
@@ -626,7 +626,7 @@ struct Paint {
         const Col flake = X(light ? 0xc9dbe8 : 0xffffff);
         for (int x = 0; x < D.cols; ++x)
             for (int y = 0; y < (Hs(x, 9) < 0.45 ? 2 : 1); ++y) D.Set(x, y, X(light ? 0xffffff : 0xf4f8ff));
-        const int n = std::min(60, Rnd(D.cols * D.rows / (small ? 110.0 : 120.0)));
+        const int n = std::min(60, Rnd(D.cols * D.rows / (tiny ? 110.0 : 120.0)));
         for (int i = 0; i < n; ++i) {
             const int x = Fl(std::fmod(std::fmod(Hs(i, 1) * D.cols + std::sin(T * 0.8 + i) * 1.5, D.cols) + D.cols, D.cols)),
                       y = Fl(std::fmod(Hs(i, 2) * D.rows + T * (1.5 + Hs(i, 3) * 2.5), D.rows));
@@ -675,9 +675,9 @@ unsigned Interval(const State& s, const Cfg& c) { return s.hot || c.live ? 80 : 
 void Draw(kui::Canvas& to, float x, float y, float scale, const Cfg& c, State& s) {
     if (!s.begun) Step(s, c, 0);
     const int cols = (int)std::ceil(c.w / c.c), rows = (int)std::ceil(c.h / c.c);
-    const bool small = rows < 22;
+    const bool tiny = rows < 22;
     Grid grid(cols, rows);
-    Paint q{ grid, s, c, Colours(c.scene == Scene::App ? AppInk(c.app) : c.id, c.st, c.xmas), small, s.t };
+    Paint q{ grid, s, c, Colours(c.scene == Scene::App ? AppInk(c.app) : c.id, c.st, c.xmas), tiny, s.t };
     if (c.scene != Scene::App && c.scene != Scene::Gear && c.scene != Scene::Radar && c.st != St::Low && c.st != St::Asleep) q.p = Colours(c.id, St::Ok, c.xmas);
     if (c.scene == Scene::App) q.p = Colours(AppInk(c.app), St::Ok, c.xmas);
     if (c.mid) q.p.mid = c.mid;
@@ -718,19 +718,19 @@ void Draw(kui::Canvas& to, float x, float y, float scale, const Cfg& c, State& s
             i = e;
         }
     const Pal& p = q.p;
-    const float fs = c.fs ? c.fs : small ? 24 : 64, vx = c.vx >= 0 ? c.vx : small ? 10 : 20, vy = c.vy >= 0 ? c.vy : small ? c.h - 10 : 142;
+    const float fs = c.fs ? c.fs : tiny ? 24 : 64, vx = c.vx >= 0 ? c.vx : tiny ? 10 : 20, vy = c.vy >= 0 ? c.vy : tiny ? c.h - 10 : 142;
     if (!c.noValue && (c.scene == Scene::Gear || c.ownValue)) {
         const bool num = !c.ownValue && c.st != St::Unknown;
         const std::wstring v = c.ownValue ? c.value : num ? std::to_wstring(Rnd(s.level)) : L"?";
-        const float w = cv.Edged(v, vx, vy, fs, 800, p.ink, p.bg, small ? 5 : 8, kui::Left, small ? -1 : -2);
-        if (num && !c.noPercent) cv.Edged(L"%", vx + w + 3, vy, std::floor(fs * (small ? 0.55f : 0.36f) + 0.5f), 800, p.ink, p.bg, small ? 5 : 8);
+        const float w = cv.Edged(v, vx, vy, fs, 800, p.ink, p.bg, tiny ? 5 : 8, kui::Left, tiny ? -1 : -2);
+        if (num && !c.noPercent) cv.Edged(L"%", vx + w + 3, vy, std::floor(fs * (tiny ? 0.55f : 0.36f) + 0.5f), 800, p.ink, p.bg, tiny ? 5 : 8);
     }
     if (!c.note.empty()) cv.Edged(c.note, c.w - c.noteRight, vy, 13, 700, p.ink, p.bg, 5, kui::Right);
     if (!c.tag.empty()) cv.Edged(c.tag, 10, 6 + c.tagSize, c.tagSize, 700, p.ink, p.bg, 4);
     if (!c.title.empty()) cv.Text(c.title, c.pad, c.pad, c.w - 2 * c.pad, c.titleSize * 1.2f, c.titleSize, 800, p.ink, kui::Left, kui::Display);
     if (!c.sub.empty())
         cv.Text(c.sub, c.pad, c.pad + c.titleSize * 1.2f + 2, c.w - 2 * c.pad, c.subSize * 1.4f, c.subSize, 600, kui::Fade(p.ink, 0.78f), kui::Left, kui::Display);
-    to.Stamp(cv, x, y, (c.r >= 0 ? c.r : small ? 12 : 28) * scale);
+    to.Stamp(cv, x, y, (c.r >= 0 ? c.r : tiny ? 12 : 28) * scale);
 }
 
 void Sprite(kui::Canvas& to, const char* name, float x, float y, float size, const std::vector<Ink>& pal) {

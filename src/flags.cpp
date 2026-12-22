@@ -1,4 +1,4 @@
-// Small flags for the Language menu, drawn with GDI instead of shipped as images, so the exe stays small.
+// Small flags for the Language menu, drawn with GDI instead of shipped as images, so the exe stays tiny.
 // Each flag is drawn 4x larger and scaled down with HALFTONE, which smooths the edges of stars and circles.
 // A language file a user adds has no flag here and is listed with its name only.
 #include "flags.h"
@@ -204,20 +204,20 @@ HBITMAP Make(const std::wstring& code) {
     int dpi = GetDeviceCaps(screen, LOGPIXELSY);
     const int h = std::max(10, MulDiv(14, dpi, 96)), w = h * 3 / 2;
 
-    HDC big = CreateCompatibleDC(screen), small = CreateCompatibleDC(screen);
+    HDC big = CreateCompatibleDC(screen), tiny = CreateCompatibleDC(screen);
     HBITMAP bigBmp = CreateCompatibleBitmap(screen, w * kScale, h * kScale);
     BITMAPINFO bi{};
     bi.bmiHeader = { sizeof(BITMAPINFOHEADER), w, -h, 1, 32, BI_RGB };
     void* bits = nullptr;
     HBITMAP out = CreateDIBSection(screen, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
     ReleaseDC(nullptr, screen);
-    HGDIOBJ oldBig = SelectObject(big, bigBmp), oldSmall = SelectObject(small, out);
+    HGDIOBJ oldBig = SelectObject(big, bigBmp), oldSmall = SelectObject(tiny, out);
 
     bool drawn = Draw(code, Canvas{ big, w * kScale, h * kScale });
     if (drawn) {
-        SetStretchBltMode(small, HALFTONE);
-        SetBrushOrgEx(small, 0, 0, nullptr);
-        StretchBlt(small, 0, 0, w, h, big, 0, 0, w * kScale, h * kScale, SRCCOPY);
+        SetStretchBltMode(tiny, HALFTONE);
+        SetBrushOrgEx(tiny, 0, 0, nullptr);
+        StretchBlt(tiny, 0, 0, w, h, big, 0, 0, w * kScale, h * kScale, SRCCOPY);
         GdiFlush();
         // A thin grey edge keeps white flags visible on a light menu; GDI leaves alpha at 0, so make it opaque.
         auto* px = static_cast<DWORD*>(bits);
@@ -233,10 +233,10 @@ HBITMAP Make(const std::wstring& code) {
             }
     }
     SelectObject(big, oldBig);
-    SelectObject(small, oldSmall);
+    SelectObject(tiny, oldSmall);
     DeleteObject(bigBmp);
     DeleteDC(big);
-    DeleteDC(small);
+    DeleteDC(tiny);
     if (!drawn) {
         DeleteObject(out);
         return nullptr;
