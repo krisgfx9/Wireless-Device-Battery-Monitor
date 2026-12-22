@@ -1,6 +1,7 @@
 #ifdef __APPLE__
 
 #import "audio_macos.h"
+#include "bt_profiler_parse.h"
 #include "../drivers/drivers.h"
 #include "../drivers/airpods_protocol.h"
 #include "../drivers/armorx_trend.h"
@@ -513,6 +514,123 @@ std::vector<IoRegBtBattery> ScanIoRegistryBtBatteries() {
         IOObjectRelease(iter);
     }
     return out;
+}
+
+// ---- IOBluetoothDevice & system_profiler Classic/HFP Battery Helpers --------------------------
+
+bt_profiler::SanitizedBtBattery ReadIoBluetoothDeviceBattery(IOBluetoothDevice* dev) {
+    int single = -1, left = -1, right = -1, box = -1;
+    if (!dev) return {};
+    @autoreleasepool {
+        auto readKey = [dev](NSString* key) -> int {
+            @try {
+                SEL sel = NSSelectorFromString(key);
+                if (!sel || ![dev respondsToSelector:sel]) return -1;
+                id val = [dev valueForKey:key];
+                if ([val isKindOfClass:[NSNumber class]] &&
+                    CFGetTypeID((__bridge CFTypeRef)val) != CFBooleanGetTypeID()) {
+                    long long v = [(NSNumber*)val longLongValue];
+                    if (v >= 0 && v <= 100) return static_cast<int>(v);
+                }
+            } @catch (NSException*) {
+            }
+            return -1;
+        };
+        single = readKey(@"batteryPercentSingle");
+        if (single < 0) single = readKey(@"batteryPercentCombined");
+        left = readKey(@"batteryPercentLeft");
+        right = readKey(@"batteryPercentRight");
+        box = readKey(@"batteryPercentCase");
+    }
+    return bt_profiler::SanitizeGenericLevels(single, left, right, box, false);
+}
+
+std::vector<bt_profiler::SpBtDevice> QuerySpBluetoothDevicesCached(
+    const std::vector<uint64_t>& connectedAddrs) {
+    static std::mutex s_mu;
+    static std::vector<uint64_t> s_lastAddrs;
+    static std::vector<bt_profiler::SpBtDevice> s_lastDevices;
+    static ULONGLONG s_lastAttempt = 0;
+    static bool s_lastOk = false;
+
+    const ULONGLONG now = GetTickCount64();
+    {
+        std::lock_guard<std::mutex> lk(s_mu);
+        const ULONGLONG ttl = s_lastOk ? 25000ULL : 15000ULL;
+        if (s_lastAttempt != 0 && connectedAddrs == s_lastAddrs && now - s_lastAttempt < ttl) {
+            return s_lastDevices;
+        }
+    }
+
+    std::vector<bt_profiler::SpBtDevice> devices;
+    bool ok = false;
+    @autoreleasepool {
+        @try {
+            NSTask* task = [[NSTask alloc] init];
+            task.executableURL = [NSURL fileURLWithPath:@"/usr/sbin/system_profiler"];
+            task.arguments = @[ @"SPBluetoothDataType", @"-json" ];
+            NSPipe* outPipe = [NSPipe pipe];
+            task.standardOutput = outPipe;
+            task.standardError = [NSFileHandle fileHandleWithNullDevice];
+
+            NSFileHandle* readHandle = outPipe.fileHandleForReading;
+            __block NSData* captured = nil;
+            dispatch_semaphore_t doneSem = dispatch_semaphore_create(0);
+            dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                @autoreleasepool {
+                    @try {
+                        captured = [readHandle readDataToEndOfFile];
+                    } @catch (NSException*) {
+                        captured = nil;
+                    }
+                }
+                dispatch_semaphore_signal(doneSem);
+            });
+
+            NSError* launchErr = nil;
+            if (![task launchAndReturnError:&launchErr]) {
+                @try {
+                    [outPipe.fileHandleForWriting closeFile];
+                } @catch (NSException*) {
+                }
+                dispatch_semaphore_wait(doneSem, dispatch_time(DISPATCH_TIME_NOW, 500LL * NSEC_PER_MSEC));
+            } else {
+                @try {
+                    [outPipe.fileHandleForWriting closeFile];
+                } @catch (NSException*) {
+                }
+                long waitRes = dispatch_semaphore_wait(
+                    doneSem, dispatch_time(DISPATCH_TIME_NOW, 4000LL * NSEC_PER_MSEC));
+                if (waitRes != 0) {
+                    if ([task isRunning]) {
+                        [task terminate];
+                    }
+                    dispatch_semaphore_wait(doneSem, dispatch_time(DISPATCH_TIME_NOW, 500LL * NSEC_PER_MSEC));
+                } else {
+                    [task waitUntilExit];
+                    if (task.terminationStatus == 0 && captured && captured.length > 0) {
+                        std::string json(static_cast<const char*>(captured.bytes), captured.length);
+                        devices = bt_profiler::ParseSpBluetoothJson(json);
+                        ok = true;
+                    }
+                }
+            }
+        } @catch (NSException*) {
+            ok = false;
+            devices.clear();
+        }
+    }
+
+    std::lock_guard<std::mutex> lk(s_mu);
+    s_lastAttempt = GetTickCount64();
+    s_lastAddrs = connectedAddrs;
+    s_lastOk = ok;
+    if (ok) {
+        s_lastDevices = devices;
+    } else {
+        s_lastDevices.clear();
+    }
+    return s_lastDevices;
 }
 
 // ---- CoreBluetooth Shared Passive/Active BLE Scanner & GATT Engine ----------------------------
@@ -2904,7 +3022,48 @@ void PollBluetooth(PollContext& ctx) {
         ctx.btContainers.insert(cid);
     }
 
-    // 2. Connected IOBluetooth devices (Huawei FreeBuds, FastPair-cached headsets, Marshall Major IV)
+    // 2. Connected IOBluetooth devices (Huawei FreeBuds, FastPair-cached headsets,
+    //    IOBluetoothDevice battery properties, and system_profiler Classic/HFP fallback)
+    std::vector<uint64_t> connectedAddrs;
+    connectedAddrs.reserve(paired.size());
+    for (const auto& d : paired) {
+        if (d.addr) connectedAddrs.push_back(d.addr);
+    }
+    std::sort(connectedAddrs.begin(), connectedAddrs.end());
+    connectedAddrs.erase(std::unique(connectedAddrs.begin(), connectedAddrs.end()), connectedAddrs.end());
+
+    auto applySanitizedBattery = [](DeviceStatus& s, const bt_profiler::SanitizedBtBattery& bat) -> bool {
+        if (bat.HasDual()) {
+            return FillDualBudStatus(s, bat.left, false, bat.right, false, bat.casePct, false, nullptr);
+        }
+        if (bat.single >= 0) {
+            s.percent = bat.single;
+            s.charging = false;
+            s.full = false;
+            return true;
+        }
+        return false;
+    };
+
+    auto emitBtDevice = [&](DeviceStatus& s, const std::wstring& cid) {
+        std::wstring low = LowerWide(s.name);
+        if (low == L"major iv" || low == L"marshall major iv" || low == L"major 4" || low == L"marshall major 4") {
+            s.name = L"Marshall Major IV";
+            s.kind = DeviceKind::Headset;
+        }
+        s.btContainer = cid;
+        emittedContainers.insert(cid);
+        ctx.out.push_back(s);
+        ctx.btContainers.insert(cid);
+    };
+
+    struct PendingPairedBt {
+        const PairedBtInfo* info = nullptr;
+        DeviceStatus status;
+        std::wstring cid;
+    };
+    std::vector<PendingPairedBt> pendingPaired;
+
     for (const auto& d : paired) {
         std::wstring cid = L"bt:" + d.addrHexLower;
         if (reported.count(cid) || emittedContainers.count(cid)) continue;
@@ -2937,17 +3096,85 @@ void PollBluetooth(PollContext& ctx) {
             }
         }
 
-        if (!populated) continue;
-
-        std::wstring low = LowerWide(s.name);
-        if (low == L"major iv" || low == L"marshall major iv" || low == L"major 4" || low == L"marshall major 4") {
-            s.name = L"Marshall Major IV";
-            s.kind = DeviceKind::Headset;
+        if (!populated) {
+            populated = applySanitizedBattery(s, ReadIoBluetoothDeviceBattery(d.device));
         }
-        s.btContainer = cid;
-        emittedContainers.insert(cid);
-        ctx.out.push_back(s);
-        ctx.btContainers.insert(cid);
+
+        if (!populated) {
+            pendingPaired.push_back({ &d, std::move(s), std::move(cid) });
+            continue;
+        }
+
+        emitBtDevice(s, cid);
+    }
+
+    if (!pendingPaired.empty()) {
+        auto spDevices = QuerySpBluetoothDevicesCached(connectedAddrs);
+        std::vector<bool> spMatched(spDevices.size(), false);
+
+        for (auto& p : pendingPaired) {
+            if (reported.count(p.cid) || emittedContainers.count(p.cid)) continue;
+            if (IsDuplicateBluetoothDevice(p.status, ctx.out)) continue;
+
+            size_t matchIdx = spDevices.size();
+            if (p.info && p.info->addr) {
+                for (size_t i = 0; i < spDevices.size(); ++i) {
+                    if (spDevices[i].addr && spDevices[i].addr == p.info->addr) {
+                        matchIdx = i;
+                        break;
+                    }
+                }
+            }
+            if (matchIdx == spDevices.size() && !p.status.name.empty()) {
+                std::wstring targetLow = LowerWide(p.status.name);
+                for (size_t i = 0; i < spDevices.size(); ++i) {
+                    if (!spDevices[i].addr && !spDevices[i].name.empty() &&
+                        LowerWide(spDevices[i].name) == targetLow) {
+                        matchIdx = i;
+                        break;
+                    }
+                }
+            }
+            if (matchIdx == spDevices.size()) continue;
+            spMatched[matchIdx] = true;
+
+            const auto& sp = spDevices[matchIdx];
+            auto bat = bt_profiler::SanitizeGenericLevels(sp.single, sp.left, sp.right, sp.casePct, false);
+            if (!applySanitizedBattery(p.status, bat)) continue;
+
+            if (p.status.kind == DeviceKind::Other) {
+                p.status.kind = bt_profiler::MapMinorType(sp.minorType);
+                if (p.status.kind == DeviceKind::Other) p.status.kind = GuessKind(p.status.name);
+            }
+            if (!p.status.vid && sp.vid) p.status.vid = sp.vid;
+            emitBtDevice(p.status, p.cid);
+        }
+
+        for (size_t i = 0; i < spDevices.size(); ++i) {
+            if (spMatched[i]) continue;
+            const auto& sp = spDevices[i];
+            if (!sp.HasAnyBattery()) continue;
+
+            std::wstring cid = sp.addr
+                                   ? (L"bt:" + sp.addrHexLower)
+                                   : (L"bt-sp:" + Hex4(sp.vid) + L":" + Hex4(sp.pid) + L":" + sp.name);
+            if (reported.count(cid) || emittedContainers.count(cid)) continue;
+
+            DeviceStatus s;
+            s.key = cid;
+            s.name = sp.name.empty() ? L"Bluetooth device" : sp.name;
+            if (IsDuplicateBluetoothDevice(s, ctx.out)) continue;
+
+            auto bat = bt_profiler::SanitizeGenericLevels(sp.single, sp.left, sp.right, sp.casePct, false);
+            if (!applySanitizedBattery(s, bat)) continue;
+
+            s.via = L"Bluetooth";
+            s.connected = true;
+            s.vid = sp.vid;
+            s.kind = bt_profiler::MapMinorType(sp.minorType);
+            if (s.kind == DeviceKind::Other) s.kind = GuessKind(s.name);
+            emitBtDevice(s, cid);
+        }
     }
 
     // 3. CoreBluetooth GATT Battery Service (0x180F / 0x2A19) fallback for connected BLE peripherals

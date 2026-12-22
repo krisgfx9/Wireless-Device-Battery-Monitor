@@ -188,6 +188,7 @@ test: build/version.h
 	$(CXX) $(CXXFLAGS) tests/voltage_charge_test.cpp -o $(TEST_BIN)/voltage_charge_test && ./$(TEST_BIN)/voltage_charge_test
 	$(CXX) $(CXXFLAGS) tests/xenta_protocol_test.cpp src/drivers/xenta_protocol.cpp -o $(TEST_BIN)/xenta_protocol_test && ./$(TEST_BIN)/xenta_protocol_test
 	$(CXX) $(CXXFLAGS) tests/app_volume_test.cpp -o $(TEST_BIN)/app_volume_test && ./$(TEST_BIN)/app_volume_test
+	$(CXX) $(CXXFLAGS) tests/macos_bt_profiler_test.cpp -o $(TEST_BIN)/macos_bt_profiler_test && ./$(TEST_BIN)/macos_bt_profiler_test
 	@echo "=== Running macOS HID backend tests ==="
 	$(CXX) $(OBJCXXFLAGS) tests/macos_hid_test.mm -o $(TEST_BIN)/macos_hid_test -framework Foundation -framework IOKit -framework CoreFoundation && ./$(TEST_BIN)/macos_hid_test
 	@echo "=== Running macOS mocked driver integration tests ==="
