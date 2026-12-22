@@ -365,12 +365,26 @@ IUIAutomationCondition* StringCondition(IUIAutomation* uia, PROPERTYID prop, con
     return c;
 }
 
+// The element to search a taskbar's XAML from. UI Automation leaves hidden child windows out of the taskbar's
+// own tree, and Windows 11 26H2 can keep the XAML bridge window without WS_VISIBLE while its content is on
+// screen: the clock then looked turned off and the strip was put on top of it. Asking the bridge itself works.
+IUIAutomationElement* TaskbarRoot(IUIAutomation* uia, HWND bar) {
+    IUIAutomationElement* root = nullptr;
+    HWND bridge = FindWindowExW(bar, nullptr, L"Windows.UI.Composition.DesktopWindowContentBridge", nullptr);
+    if (bridge && !(GetWindowLongW(bridge, GWL_STYLE) & WS_VISIBLE) &&
+        SUCCEEDED(uia->ElementFromHandle(bridge, &root)) && root)
+        return root;
+    root = nullptr;
+    return SUCCEEDED(uia->ElementFromHandle(bar, &root)) ? root : nullptr;
+}
+
 Span MeasureSpan(IUIAutomation* uia, HWND bar) {
     Span s;
     s.bar = bar;
     RECT br{};
-    IUIAutomationElement* root = nullptr;
-    if (!GetWindowRect(bar, &br) || FAILED(uia->ElementFromHandle(bar, &root)) || !root) return s;
+    if (!GetWindowRect(bar, &br)) return s;
+    IUIAutomationElement* root = TaskbarRoot(uia, bar);
+    if (!root) return s;
     s.measured = true;
     s.rtl = (GetWindowLongW(bar, GWL_EXSTYLE) & WS_EX_LAYOUTRTL) != 0;
     bool v = IsVertical(br);
@@ -481,9 +495,9 @@ Column MeasureColumn(IUIAutomation* uia, HWND bar) {
     c.bar = bar;
     RECT br{}, tr{};
     HWND tray = FindWindowExW(bar, nullptr, L"TrayNotifyWnd", nullptr);
-    IUIAutomationElement* root = nullptr;
     if (!tray || !GetWindowRect(tray, &tr) || !GetWindowRect(bar, &br)) return c;
-    if (FAILED(uia->ElementFromHandle(bar, &root)) || !root) return c;
+    IUIAutomationElement* root = TaskbarRoot(uia, bar);
+    if (!root) return c;
     // XAML elements have no window of their own; this leaves out our strip and the taskbar's legacy
     // child windows (ReBarWindow32 and friends still exist on Windows 11, with stale rectangles).
     VARIANT none;
@@ -549,13 +563,13 @@ DWORD WINAPI WidgetsButtonThread(LPVOID) {
             if (!uia)
                 CoCreateInstance(__uuidof(CUIAutomation), nullptr, CLSCTX_INPROC_SERVER, __uuidof(IUIAutomation), (void**)&uia);
             if (uia && !btn) {
-                IUIAutomationElement* root = nullptr;
+                IUIAutomationElement* root = TaskbarRoot(uia, bar);
                 IUIAutomationCondition* cond = nullptr;
                 VARIANT id;
                 VariantInit(&id);
                 id.vt = VT_BSTR;
                 id.bstrVal = SysAllocString(L"WidgetsButton");
-                if (SUCCEEDED(uia->ElementFromHandle(bar, &root)) && root &&
+                if (root &&
                     SUCCEEDED(uia->CreatePropertyCondition(UIA_AutomationIdPropertyId, id, &cond)) && cond)
                     root->FindFirst(TreeScope_Descendants, cond, &btn);
                 VariantClear(&id);
