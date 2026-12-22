@@ -367,7 +367,7 @@ test-update-signature: build/version.h
 
 test-update-win: build/version.h build/app_res.o
 	@mkdir -p build
-	$(CXX) -std=c++17 -O2 -Wall tests/update_win_test.cpp src/update_core.cpp src/update_signature.cpp src/i18n.cpp src/krispy_win.cpp src/krispy_ui.cpp src/pixel_gear.cpp build/app_res.o \
+	$(CXX) -std=c++17 -O2 -Wall -D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00 tests/update_win_test.cpp src/update_core.cpp src/update_signature.cpp src/i18n.cpp src/krispy_win.cpp src/krispy_ui.cpp src/pixel_gear.cpp build/app_res.o \
 	    -o build/update_win_test.exe -lwinhttp -lbcrypt -lcomctl32 -lversion -lole32 -loleaut32 -ldwmapi -lgdi32
 	./build/update_win_test.exe
 
