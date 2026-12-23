@@ -46,13 +46,27 @@
 //   Verified on hardware: 96% on battery, 100% after charging, the same value through the receiver
 //   and over the cable. Other 8BitDo keyboards are not probed: the Retro 18 Numpad (2DC8:5204) has
 //   the same FFA0 collection but does not answer these requests. See docs/8bitdo_retro87.md.
+//
+// 4. Ultimate 2C Wireless on its 2.4 GHz dongle (2DC8:310A, FF7A:0001). Stock firmware reports no level
+//    there. With the controller and dongle firmware patch from
+//    github.com/GalaxyXYZ888/8bitdo-ultimate-2c-battery the dongle answers:
+//      [81 05 B0 00 ...]             -> [02 05 00 00 B0 00 ...], byte 18 = battery % (0 = none yet)
+//    That query is only sent to a dongle that has the patch. It is recognised with the updater's
+//    read-only flash read (8 bytes at 0x8368, zero on stock firmware):
+//      [81 05 05 00 00 00 08 00 ...], bytes 14..17 = address
+//                                    -> [02 05 00 00 05 00 08 00 ...], 14..17 = address, 18..25 = data
+//    See docs/8bitdo_ultimate2c.md.
 #include "drivers.h"
+
+#include <algorithm>
+#include <iterator>
 
 namespace {
 
 const USHORT kVid = 0x2DC8;
 const USHORT kPidDongle = 0x6013;
 const USHORT kPidDongle24GIdle = 0x3109;
+const USHORT kPidUltimate2C = 0x310A;
 const int kReportLen = 34;  // Ultimate 2 v1.02 firmware sends 12-byte reports without battery
 
 struct Model { USHORT pid; const wchar_t* name; bool needsFeature06; };  // name nullptr: the USB product name
@@ -111,9 +125,45 @@ bool QueryVendor(HidDev& d, const std::vector<BYTE>& req, BYTE cmdLo, BYTE cmdHi
     return false;
 }
 
+// Sends an updater-channel request (81 05 <cmd>) and waits for its successful reply.
+bool QueryUpdater(HidDev& d, const std::vector<BYTE>& req, std::vector<BYTE>& r) {
+    d.Flush();
+    if (!d.Write(req)) return false;
+    ULONGLONG end = GetTickCount64() + 300;
+    while ((LONGLONG)end - (LONGLONG)GetTickCount64() > 0) {
+        int left = (int)((LONGLONG)end - (LONGLONG)GetTickCount64());
+        if (d.Read(r, left) < 26) break;
+        if (r[0] == 0x02 && r[1] == 0x05 && r[2] == 0 && r[3] == 0 && r[4] == req[2] && r[5] == 0) return true;
+    }
+    return false;
+}
+
+// Whether the Ultimate 2C's dongle runs the battery patch: the first bytes of its code are at 0x8368.
+bool HasBatteryPatch(HidDev& d) {
+    static const BYTE kHead[] = { 0x08, 0x00 }, kAddress[] = { 0x68, 0x83, 0x00, 0x00 };
+    static const BYTE kPatch[] = { 0x30, 0x65, 0x04, 0xEC, 0x23, 0x48, 0x81, 0xAB };
+    std::vector<BYTE> r;
+    return QueryUpdater(d, { 0x81, 0x05, 0x05, 0x00, 0, 0, 0x08, 0x00, 0, 0, 0, 0, 0, 0, 0x68, 0x83, 0x00, 0x00 }, r) &&
+           std::equal(std::begin(kHead), std::end(kHead), r.begin() + 6) &&
+           std::equal(std::begin(kAddress), std::end(kAddress), r.begin() + 14) &&
+           std::equal(std::begin(kPatch), std::end(kPatch), r.begin() + 18);
+}
+
 bool PollVendorCollection(const HidColl& c, DeviceStatus& s) {
     HidDev d;
     if (!d.Open(c)) return false;
+
+    if (c.pid == kPidUltimate2C && HasBatteryPatch(d)) {
+        std::vector<BYTE> r;
+        if (!QueryUpdater(d, { 0x81, 0x05, 0xB0, 0x00 }, r) || r[18] == 0 || r[18] > 100) return false;
+        s.key = L"8bitdo:" + Hex4(c.pid);
+        s.name = ModelName(c);
+        s.kind = DeviceKind::Gamepad;
+        s.via = L"2.4 GHz dongle";
+        s.graceSec = 1800;
+        s.percent = r[18];
+        return true;
+    }
 
     bool ult2 = IsUltimate2(c.pid);
     s.key = ult2 ? L"8bitdo:ultimate2" : (L"8bitdo:" + Hex4(c.pid));
