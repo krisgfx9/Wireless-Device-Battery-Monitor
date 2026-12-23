@@ -13,6 +13,7 @@ bool mouseAnswers = true;
 UINT mouseId = 1755;  // AJ159 APEX, as read from a real mouse on the 3151:5007 dock
 bool routedToMouse = false, infoPending = false, answerReady = false, fetchArmed = false;
 int routes = 0, infoQueries = 0, opens = 0;
+std::wstring productName = L"AJAZZ 2.4G 8K";
 
 void Reset() {
     kbPercent = 0;
@@ -23,6 +24,7 @@ void Reset() {
     mouseId = 1755;
     routedToMouse = infoPending = answerReady = fetchArmed = false;
     routes = infoQueries = opens = 0;
+    productName = L"AJAZZ 2.4G 8K";
 }
 
 HidColl Collection(USHORT vid = 0x3151, USHORT pid = 0x5007, const wchar_t* path = L"dock") {
@@ -121,7 +123,7 @@ bool HidDev::GetFeature(BYTE id, std::vector<BYTE>& out) {
     return true;
 }
 
-std::wstring HidProduct(const HidColl&) { return L"AJAZZ 2.4G 8K"; }
+std::wstring HidProduct(const HidColl&) { return productName; }
 std::wstring Hex4(USHORT v) {
     wchar_t b[8];
     swprintf(b, 8, L"%04X", v);
@@ -184,6 +186,19 @@ int main() {
     // No id was read, so the receiver's brand ("AJAZZ 2.4G 8K") names both, as for other Rongyuan receivers.
     assert(ctx.out[0].name == L"AJAZZ wireless keyboard" && ctx.out[0].percent == 80);
     assert(ctx.out[1].name == L"AJAZZ wireless mouse" && ctx.out[1].percent == 100);
+    Unplug();
+
+    // YUNZII C21 wireless numpad on its Rongyuan 3151:5052 receiver.
+    Reset();
+    productName = L"YUNZII 2.4G Wireless Keyboard";
+    kbOnline = true;
+    kbPercent = 93;
+    msOnline = false;
+    ctx = Poll(Collection(0x3151, 0x5052, L"yunzii-c21"));
+    assert(ctx.out.size() == 1);
+    assert(ctx.out[0].name == L"YUNZII C21" && ctx.out[0].percent == 93);
+    assert(ctx.out[0].kind == DeviceKind::Keyboard);
+    assert(ctx.out[0].key == L"rongyuan:3151:5052:kb");
     Unplug();
 
     // Receivers of other vendors are only read, never re-routed.

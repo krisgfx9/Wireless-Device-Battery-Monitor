@@ -181,6 +181,7 @@ void PollRongyuan(PollContext& ctx) {
                 bool otherBrand = !brand.empty() && upper.find(L"ATTACK SHARK") == std::wstring::npos;
                 if (vid == 0x3151 && pid == 0x402D && !keyboard && !otherBrand) s.name = L"Attack Shark R3";
                 else if (vid == 0x3151 && pid == 0x5038 && keyboard) s.name = L"MonsGeek keyboard";  // receiver says "MonsGeek 2.4G Wireless Keyboard"
+                else if (vid == 0x3151 && pid == 0x5052 && keyboard) s.name = L"YUNZII C21";
                 else if (!keyboard && mouseName) s.name = mouseName;
                 // Not for a mouse whose own id was read and is not a known model: docks like 3151:5007 are
                 // shared by several brands, so the receiver's brand would often be wrong (PR #382).
