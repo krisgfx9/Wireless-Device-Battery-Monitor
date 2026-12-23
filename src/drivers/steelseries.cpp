@@ -105,14 +105,6 @@ bool NovaFamily(HidDev& d, USHORT pid, DeviceStatus& s) {
         s.connected = r[1] != 0x02;
         s.percent = Clamp100(r[3]);
         s.charging = r[4] == 0x01;
-    } else if (pid == 0x230A || pid == 0x2317) {  // Arctis GameBuds (X): lowest of the buds that are out of the case
-        // GameBuds X (2317): the same 00 B0 reply, recorded with both buds out of the case.
-        s = Headset(pid, pid == 0x2317 ? L"SteelSeries Arctis GameBuds X" : L"SteelSeries Arctis GameBuds");
-        int lvl = -1;
-        if (r[3] == 0x03) lvl = r[5];
-        if (r[4] == 0x03) lvl = lvl < 0 ? r[6] : std::min<int>(lvl, r[6]);
-        s.connected = lvl >= 0;
-        s.percent = lvl >= 0 ? Clamp100(lvl) : -1;
     } else {  // Arctis Nova 7 / 7X / 7P and variants
         bool discrete = In(pid, { 0x2202, 0x2206, 0x220A, 0x223A, 0x227A, 0x22A4 });
         s = Headset(pid, L"SteelSeries Arctis Nova 7");
@@ -273,6 +265,75 @@ bool Iface2(const HidColl& c) { return c.iface == 2 && c.outLen() > 0; }
 bool Iface3(const HidColl& c) { return c.iface == 3 && c.outLen() > 0; }
 bool Iface4(const HidColl& c) { return c.iface == 4 && c.outLen() > 0; }
 
+// ---- GameBuds ----------------------------------------------------------------------------------
+// Two USB products describe one pair of earbuds: the 2.4 GHz dongle (buds that are out) and the charging case,
+// seen while it is plugged into the computer (buds seated in it, and the case itself). All queries only read.
+//   dongle 00 B0 -> [3]/[4] left/right bud link (03 = connected), [5]/[6] their %
+//   case   00 B7 -> [1] left %, [2] right %, [3] case %,
+//                   [4]..[6] power for left, right, case (00 battery, 01 charging, 02 plugged in)
+//   case   00 B8 -> [1]/[2] left/right bud seated (01). B7's bud values only count while that bud is seated.
+// Case layout: github.com/loteran/Arctis-Sound-Manager (charging_case.py).
+
+bool QueryGameBudsPart(PollContext& ctx, USHORT pid, BYTE cmd, std::vector<BYTE>& r, size_t minLen) {
+    for (const HidColl* c : ctx.Find(0x1038, pid, PageFFC0)) {
+        HidDev d;
+        if (d.Open(*c) && QueryEcho(d, cmd, r, minLen)) return true;
+    }
+    return false;
+}
+
+void PollGameBuds(PollContext& ctx, USHORT donglePid, USHORT casePid, const wchar_t* name) {
+    if (ctx.IsClaimed(0x1038, donglePid) || ctx.IsClaimed(0x1038, casePid)) return;
+    std::vector<BYTE> link, levels, seated;
+    const bool haveDongle = QueryGameBudsPart(ctx, donglePid, 0xB0, link, 7);
+    const bool haveCase = QueryGameBudsPart(ctx, casePid, 0xB7, levels, 7);
+    const bool haveSeats = haveCase && QueryGameBudsPart(ctx, casePid, 0xB8, seated, 3);
+    if (!haveDongle && !haveCase) return;
+
+    DeviceStatus s = Headset(donglePid, name);  // one key for both parts, so history survives docking
+    if (!haveDongle) s.via = L"USB cable";
+
+    int outLevel = -1, seatedLevel = -1;
+    bool seatedCharging = false;
+    const wchar_t* sides[] = { L"Left", L"Right" };
+    for (int side = 0; side < 2; ++side) {
+        if (haveDongle && link[3 + side] == 0x03) {
+            const int pct = Clamp100(link[5 + side]);
+            s.batteries.push_back({ sides[side], pct, false, false });
+            if (outLevel < 0 || pct < outLevel) outLevel = pct;
+        } else if (haveSeats && seated[1 + side] == 0x01 && levels[1 + side] <= 100) {
+            const int pct = levels[1 + side];
+            const bool charging = levels[4 + side] == 0x01;
+            s.batteries.push_back({ sides[side], pct, charging, pct == 100 && levels[4 + side] != 0x00 });
+            if (seatedLevel < 0 || pct < seatedLevel) {
+                seatedLevel = pct;
+                seatedCharging = charging;
+            }
+        } else {
+            s.batteries.push_back({ sides[side], -1, false, false });  // out of reach: the taskbar draws "?"
+        }
+    }
+    if (haveCase && levels[3] <= 100) {
+        const bool charging = levels[6] == 0x01;
+        s.batteries.push_back({ L"Case", levels[3], charging, levels[3] == 100 && levels[6] != 0x00 });
+    }
+
+    // The headline level is the lower of the buds in use; with both docked, the lower docked one.
+    // The case never stands in for a bud.
+    s.percent = outLevel >= 0 ? outLevel : seatedLevel;
+    s.charging = outLevel < 0 && seatedCharging;
+    // Both buds stay listed while anything is readable: the taskbar needs the pair to split into Left, Right, Case.
+    s.connected = false;
+    for (const auto& b : s.batteries) s.connected = s.connected || b.percent >= 0;
+    if (!s.connected) s.batteries.clear();
+    for (const auto& b : s.batteries) {
+        const std::wstring label = b.name == L"Left" ? L"L " : b.name == L"Right" ? L"R " : L"case ";
+        s.detail += (s.detail.empty() ? L"" : L", ") + label + (b.percent >= 0 ? std::to_wstring(b.percent) + L"%" : L"?") + (b.charging ? L" \x26A1" : L"");
+    }
+    ctx.Add(s, 0x1038, haveDongle ? donglePid : casePid);
+    if (haveCase) ctx.Claim(0x1038, casePid);
+}
+
 const Model kModels[] = {
     { { 0x12B3, 0x12B6, 0x12D7 }, PageFF43, Arctis1 },
     { { 0x1260, 0x12AD, 0x1252 }, PageFF43, Arctis7 },
@@ -280,7 +341,7 @@ const Model kModels[] = {
     { { 0x1290 }, Iface0, ArctisProWireless },
     // 12E5: another Nova Pro Wireless base station id (listed with 12E0); untested.
     { { 0x12E0, 0x12E5, 0x225D }, Iface4, NovaProWireless },
-    { { 0x220E, 0x2212, 0x2216, 0x2236, 0x2269, 0x226D, 0x2232, 0x2253, 0x230A, 0x2317, 0x2202, 0x22A1, 0x227E, 0x2206, 0x2258, 0x229E,
+    { { 0x220E, 0x2212, 0x2216, 0x2236, 0x2269, 0x226D, 0x2232, 0x2253, 0x2202, 0x22A1, 0x227E, 0x2206, 0x2258, 0x229E,
         0x22AD, 0x223A, 0x22A9, 0x227A, 0x22A4, 0x22A5, 0x220A, 0x22A7,
         0x2264, 0x2255, 0x22AB },  // Nova 5X, Nova 7 WOW Edition (device requests, hardware untested)
       PageFFC0, NovaFamily },
@@ -293,6 +354,8 @@ const Model kModels[] = {
 }  // namespace
 
 void PollSteelSeries(PollContext& ctx) {
+    PollGameBuds(ctx, 0x230A, 0x230C, L"SteelSeries Arctis GameBuds");
+    PollGameBuds(ctx, 0x2317, 0x231A, L"SteelSeries Arctis GameBuds X");
     for (auto [vid, pid] : ctx.Products(0x1038)) {
         for (const auto& m : kModels) {
             if (!In(pid, m.pids)) continue;
