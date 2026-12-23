@@ -9,6 +9,7 @@
 
 #include "i18n.h"
 #include "strip_view.h"
+#include "taskbar_protocol.h"
 
 #include <shellapi.h>
 #include <uiautomation.h>
@@ -904,6 +905,7 @@ void PositionMirror(Mirror& m) {
     RECT dragged{};
     if (DraggedRect(m.bar, m.size, dragged)) {  // dropped there with the mouse
         g_dpiBar = nullptr;
+        taskbar_protocol::SetWidth(m.bar, 0);
         POINT p = DraggedClientPos(m.bar, dragged, m.size, v);
         int along = v ? p.y : p.x;
         bool covered = widget::CoveredByOthers(m.wnd);
@@ -918,6 +920,7 @@ void PositionMirror(Mirror& m) {
     if (rtl) {
         // Right-to-left (PR #2853): the notification area is at the left end; sit just right of it (or of the
         // Widgets button there), and only while the task buttons leave room. Mirrors the left-to-right rules.
+        taskbar_protocol::SetWidth(m.bar, 0);
         int edge = 0, limit = bar.right;
         HWND rtray = FindWindowExW(m.bar, nullptr, L"TrayNotifyWnd", nullptr);
         RECT rt{};
@@ -1003,15 +1006,32 @@ void PositionMirror(Mirror& m) {
         ReleaseSRWLockShared(&g_wbLock);
     }
     DWORD offset = 0, sz = sizeof(offset);
+    bool shifted = false;
     if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\WirelessBattery", L"TaskbarOffset", RRF_RT_REG_DWORD, nullptr, &offset, &sz) ==
         ERROR_SUCCESS)
-        right -= Px((int)offset);
+        right -= Px((int)offset), shifted |= offset != 0;
     if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\WirelessBattery", L"SecondaryTaskbarOffset", RRF_RT_REG_DWORD, nullptr, &offset, &sz) ==
         ERROR_SUCCESS)
-        right -= Px((int)offset);
+        right -= Px((int)offset), shifted |= offset != 0;
     int left = right - length - Px(2), farX = 0;
     bool atFarLeft = !v && (g_farLeft || g_beforeApps || g_afterApps) && FarLeftX(m.bar, m.size.cx, farX);  // horizontal bars only
     if (atFarLeft) left = farX;
+    // Taskbar Widgets protocol: next to the clock on a Windows 11 taskbar the shared layout decides the spot
+    // (taskbar_protocol.h). Until it has one, the strip is placed as above.
+    const bool nextToClock = !v && !atFarLeft && !shifted && IsXamlTaskbar(m.bar) && !IsDisplayFusionTaskbar(m.bar);
+    const bool byProtocol = taskbar_protocol::SetWidth(m.bar, nextToClock ? (int)m.size.cx : 0);
+    int spotLeft = 0, spotRight = 0;
+    const auto spot = byProtocol ? taskbar_protocol::Place(m.bar, spotLeft, spotRight) : taskbar_protocol::Spot::Unknown;
+    if (spot == taskbar_protocol::Spot::Hidden) {
+        g_dpiBar = nullptr;
+        HideMirror(m);
+        return;
+    }
+    if (spot == taskbar_protocol::Spot::At) {
+        left = spotRight - length;
+        minLeft = INT_MIN;  // the layout already keeps clear of the task buttons
+        known = true;
+    }
     g_dpiBar = nullptr;
     if (!atFarLeft && (!known || length <= 0 || left < minLeft)) { HideMirror(m); return; }
     POINT p = v ? POINT{ bar.left, left } : POINT{ left, bar.top };
@@ -1032,6 +1052,7 @@ void SetSummary(HWND w) {
 }
 
 void DestroyMirror(Mirror& m) {
+    taskbar_protocol::SetWidth(m.bar, 0);
     if (m.wnd && IsWindow(m.wnd)) DestroyWindow(m.wnd);
     m.wnd = nullptr;
 }
@@ -1329,6 +1350,7 @@ constexpr UINT_PTR kCardTimer = 1;
 constexpr UINT_PTR kFinderTimer = 3;  // MyFinder: follow the bar every 125 ms
 constexpr UINT_PTR kMotionTimer = 2;  // the charging glyph, and the scenes of the Pixel and Christmas styles
 constexpr UINT kCardDelayMs = 400;
+constexpr UINT kProtocolMsg = WM_APP + 1;  // the Taskbar Widgets protocol moved a strip (taskbar_protocol.h)
 const wchar_t* kCardClass = L"WirelessBatteryCard";
 
 const std::vector<RECT>* RectsOf(HWND strip) {
@@ -1691,6 +1713,9 @@ void Drop(bool commit) {
 
 LRESULT CALLBACK WidgetProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
+        case kProtocolMsg:
+            widget::Reposition();
+            return 0;
         case WM_LBUTTONDOWN:
             if (CanDrag(h)) {
                 g_pressed = true;
@@ -1926,11 +1951,13 @@ bool Create(HINSTANCE inst, HWND notifyWnd, UINT clickMsg, UINT hoverMsg, bool l
         WatchFinder(g_taskbar);
         SetTimer(g_wnd, kFinderTimer, 125, nullptr);
     }
+    if (!g_myFinder) taskbar_protocol::Start(g_wnd, kProtocolMsg);
     Reposition();  // shows the strip once it is drawn and placed; it stays hidden until then
     return true;
 }
 
 void Destroy() {
+    taskbar_protocol::Stop();
     g_lastValidFinderPlacement = 0;
     g_orderGuard.Stop();
     if (g_finderOrderHook) UnhookWinEvent(g_finderOrderHook);
@@ -2265,12 +2292,16 @@ bool Reposition() {
     if (g_dragging) return true;  // the mouse places the strip until the drop
     LoadFloat();
     if (g_floatMode && !g_myFinder) {  // floating: only the desktop popup shows
+        taskbar_protocol::SetWidth(g_taskbar, 0);
         SetPrimaryHidden(true);
         PlaceFloat();
         return true;
     }
     SyncMirrors();
-    if (g_primaryHidden) return true;  // only another monitor's taskbar shows the strip
+    if (g_primaryHidden) {  // only another monitor's taskbar shows the strip
+        taskbar_protocol::SetWidth(g_taskbar, 0);
+        return true;
+    }
     if (g_myFinder) {
         if (Dpi() != g_lastDpi) { g_lastDpi = Dpi(); Paint(); }
         auto foreground = FinderForeground(g_taskbar);
@@ -2334,6 +2365,7 @@ bool Reposition() {
     if (!g_painted || g_size.cx <= 0 || g_size.cy <= 0) return true;
     RECT dragged{};
     if (DraggedRect(g_taskbar, g_size, dragged)) {  // dropped there with the mouse
+        taskbar_protocol::SetWidth(g_taskbar, 0);
         ReserveBottom(0);
         if (g_fill || g_autoRing) {
             g_fill = g_autoRing = false;
@@ -2369,6 +2401,7 @@ bool Reposition() {
     if (g_vertical) {
         // Left or right taskbar (PR #321): the column sits just above the notification area, centred in
         // the bar's width.
+        taskbar_protocol::SetWidth(g_taskbar, 0);
         POINT anchor{ bar.left, StepPastOtherWidgets(tr.top, bar, true, false) };
         ScreenToClient(g_taskbar, &anchor);
         int top = anchor.y - g_size.cy - Px(2);
@@ -2478,6 +2511,22 @@ bool Reposition() {
 
     int farX = 0;
     bool atFarLeft = !rtl && (g_farLeft || g_beforeApps || g_afterApps) && FarLeftX(g_taskbar, g_size.cx, farX);
+    // Taskbar Widgets protocol: next to the clock on a Windows 11 taskbar the shared layout decides the spot
+    // (taskbar_protocol.h). Until it has one, the strip is placed as above.
+    const bool nextToClock = !rtl && !atFarLeft && !customOffset && !g_rebar && IsXamlTaskbar(g_taskbar);
+    const bool byProtocol = taskbar_protocol::SetWidth(g_taskbar, nextToClock ? (int)g_size.cx : 0);
+    int spotLeft = 0, spotRight = 0;
+    const auto spot = byProtocol ? taskbar_protocol::Place(g_taskbar, spotLeft, spotRight) : taskbar_protocol::Spot::Unknown;
+    if (spot == taskbar_protocol::Spot::Hidden) {
+        if (Shown(g_wnd)) ShowWindow(g_wnd, SW_HIDE);
+        g_lastW = -1;  // shown again where the next pass puts it
+        return true;
+    }
+    if (spot == taskbar_protocol::Spot::At) {
+        POINT sp{ spotRight - (int)g_size.cx, bar.top };
+        ScreenToClient(g_taskbar, &sp);
+        left = sp.x;
+    }
     // Not enough room: the strip would reach over the task buttons. The narrower ring style is used until there is
     // room again for the chosen style (with some slack, so it does not flip back and forth).
     if (!rtl && !atFarLeft && g_ringWhenCrowded && g_style == widget::Style::Icon) {
