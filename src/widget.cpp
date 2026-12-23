@@ -33,7 +33,7 @@ int g_hoverItem = -1;  // device under the mouse
 bool g_background;  // opaque rounded plate behind the text, for transparent / restyled taskbars
 bool g_showPercentSign = true;  // '%' after numeric levels (menu option, PR #1386)
 widget::Style g_style = widget::Style::Icon;  // icon + %, compact (icon above %, PR #525) or ring (PR #110)
-bool g_showLevelBar = true;     // thin level bar under numeric levels in Icon style (menu option)
+bool g_showLevelBar = false;    // thin level bar under numeric levels in Icon style (menu option)
 bool g_animateCharging;  // charging icons fill green in a loop (menu option, PR #2463)
 bool g_connectionIcons;  // wireless mark after 2.4 GHz devices' levels (menu option, PR #2277)
 bool g_vertical;    // the primary taskbar is docked left or right: one block per device, stacked (PR #321)

@@ -185,7 +185,7 @@ bool g_runtimeWidget = false;  // optionally show estimated remaining hours inst
 std::wstring g_widgetMonitor = L"all";  // which taskbars show the widget: "all", "main" or one monitor id
 bool g_widgetBackground = false;  // draw a plate behind the taskbar text (transparent taskbar themes)
 bool g_showPercentSign = true;  // include '%' in taskbar battery labels (menu option)
-bool g_showLevelBar = true;     // thin level bar under percentage in Icon style (option)
+bool g_showLevelBar = false;    // thin level bar under percentage in Icon style (option)
 bool g_splitEarbuds = true;     // earbuds that report both sides: one strip item per side, marked L / R (option)
 widget::Style g_widgetStyle = widget::Style::Icon;  // "Battery style" on the taskbar; the fourth style, Tray, is !g_wantWidget
 bool g_connectionIcons = false;  // wireless mark for 2.4 GHz devices (menu option, PR #2277)
@@ -666,7 +666,7 @@ void SaveWidgetStyle(widget::Style style) {
 }
 bool LoadShowPercentSign() { return LoadBoolSetting(L"ShowPercentSign", true); }
 void SaveShowPercentSign(bool on) { SaveBoolSetting(L"ShowPercentSign", on); }
-bool LoadShowLevelBar() { return LoadBoolSetting(L"ShowLevelBar", true); }
+bool LoadShowLevelBar() { return LoadBoolSetting(L"ShowLevelBar", false); }
 void SaveShowLevelBar(bool on) { SaveBoolSetting(L"ShowLevelBar", on); }
 bool LoadConnectionIcons() { return LoadBoolSetting(L"ConnectionIcons", false); }
 void SaveConnectionIcons(bool on) { SaveBoolSetting(L"ConnectionIcons", on); }
