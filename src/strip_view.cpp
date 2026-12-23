@@ -212,6 +212,23 @@ gear::St SceneState(const WidgetItem& it) {
     return it.offline ? St::Off : it.asleep || (it.dim && it.percent >= 0) ? St::Asleep : it.low ? St::Low : it.full ? St::Full : it.charging ? St::Charging
          : it.steps ? St::Steps : it.percent < 0 && !Mic(it) ? St::Unknown : St::Ok;
 }
+// The number and the full-size drawing side by side; the tile gets as wide as both need.
+void Fit(gear::Cfg& c) {
+    static Canvas probe(1, 1, 1);
+    const char* rows = gear::Rows(c.id);
+    if (!rows) rows = gear::Rows("device");
+    const char* end = std::strchr(rows, '/');
+    const float art = end ? (float)(end - rows) : 13.0f;  // in cells
+    const std::wstring v = c.ownValue ? c.value : c.st == gear::St::Unknown ? std::wstring(L"?") : std::to_wstring((int)(c.v + 0.5f));
+    float text = probe.Width(v, c.fs, 800);
+    if (!c.ownValue && !c.noPercent) text += 3 + probe.Width(L"%", std::floor(c.fs * 0.55f + 0.5f), 800);
+    if (!c.tag.empty()) text = std::max(text, probe.Width(c.tag, c.tagSize, 700));
+    const float mark = c.st == gear::St::Charging ? 7.0f : c.st == gear::St::Low ? 3.0f : 1.0f;  // the bolt or "!" before it
+    const float after = c.st == gear::St::Asleep || c.st == gear::St::Charging ? 4.0f : 2.0f;
+    const float cells = std::max(32.0f, std::ceil((14 + text) / c.c) + mark + art + after);
+    c.w = cells * c.c, c.sx = cells - after - art / 2, c.bigArt = true;
+}
+
 gear::Cfg Tile(const WidgetItem& it, const Look& look, bool vertical, float barH) {
     gear::Cfg c;
     c.id = SceneId(it), c.st = SceneState(it), c.xmas = look.style == kui::kXmas;
@@ -219,9 +236,8 @@ gear::Cfg Tile(const WidgetItem& it, const Look& look, bool vertical, float barH
     c.seed = 1;
     for (wchar_t ch : it.name) c.seed = (c.seed * 7 + ch) % 97;
     c.steps = it.steps;
-    const bool wide = !std::strcmp(c.id, "keyboard");
-    if (wide) c.sx = 30;
-    if (!it.text.empty() || it.offline) c.ownValue = true, c.value = it.offline ? L"\u2013" : it.text, c.fs = it.text.size() > 6 ? 17.0f : it.text.size() > 1 ? 19.0f : 24.0f;
+    c.edge = 7, c.fs = 36;
+    if (!it.text.empty() || it.offline) c.ownValue = true, c.value = it.offline ? L"\u2013" : it.text, c.fs = it.text.size() > 6 ? 24.0f : it.text.size() > 1 ? 30.0f : 36.0f;
     if (!look.percentSign) c.noPercent = true;
     if (!it.label.empty()) c.tag = it.label;
     else if (look.links && it.link) c.tag = it.link == 2 ? L"Bluetooth" : it.link == 3 ? L"USB" : L"2.4 GHz";
@@ -231,15 +247,16 @@ gear::Cfg Tile(const WidgetItem& it, const Look& look, bool vertical, float barH
         c.mid = own, c.deep = kui::Mix(own, 0xFF000000, 0.27f), c.dark = kui::Mix(own, 0xFF000000, 0.52f), c.foam = kui::Mix(own, 0xFFFFFFFF, 0.7f);
     }
     if (vertical) {
-        c.w = 72, c.h = 56, c.sx = 13, c.fs = c.fs ? 13 : 18, c.vx = 6, c.vy = 50, c.noPercent = true, c.tag.clear();
+        c.w = 72, c.h = 56, c.sx = 13, c.fs = c.ownValue ? 18 : 26, c.vx = 6, c.vy = 50, c.noPercent = true, c.tag.clear();
     } else if (look.ring) {
-        c.w = c.h = 64, c.r = 32, c.vx = c.v >= 100 ? 9 : 15, c.vy = 42, c.noSprite = c.noPercent = true, c.tag.clear();
-        if (c.ownValue) c.fs = 14, c.vx = 10, c.value = c.value.substr(0, 5);
+        c.w = c.h = 64, c.r = 32, c.fs = c.v >= 100 ? 28 : 34, c.vx = c.v >= 100 ? 7 : 12, c.vy = 44, c.noSprite = c.noPercent = true, c.tag.clear();
+        if (c.ownValue) c.fs = 18, c.vx = 8, c.value = c.value.substr(0, 5);
     } else if (look.stacked && barH >= 46) {
         c.noValue = look.barOnly && Percent(it) && !Mic(it);
-        c.w = c.ownValue ? 84 : 64, c.h = 88, c.r = 12, c.sx = std::floor(c.w / 8), c.fs = c.ownValue ? 16 : 20, c.vx = 10, c.vy = 80, c.tag.clear();
-    } else if (c.ownValue && it.text.size() > 9) {
-        c.w = 200, c.sx = wide ? 40 : -1;
+        c.w = c.ownValue ? 84 : 64, c.h = 88, c.r = 12, c.sx = std::floor(c.w / 8), c.fs = c.ownValue ? 22 : 26, c.vx = 8, c.vy = 80, c.tag.clear();
+        if (c.v >= 100) c.noPercent = true;
+    } else {
+        Fit(c);
     }
     return c;
 }

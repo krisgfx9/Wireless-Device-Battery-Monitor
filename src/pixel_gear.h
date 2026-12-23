@@ -26,10 +26,11 @@ struct Cfg {
     int seed = 1;
     bool xmas = false, live = false, still = false;
     bool noSprite = false, noPercent = false, noSnow = false, noValue = false, noHat = false, axis = false, sweep = false, noTree = false;
+    bool bigArt = false;  // the full-size sprite, also in a small scene
     int steps = 2;  // St::Steps: glasses filled, of three
     bool ownValue = false;  // `value` is shown instead of the level
     std::wstring value, tag, title, sub, note;
-    float fs = 0, vx = -1, vy = -1, pad = 20, titleSize = 22, subSize = 13, noteRight = 20, tagSize = 11;
+    float fs = 0, vx = -1, vy = -1, pad = 20, titleSize = 22, subSize = 13, noteRight = 20, tagSize = 11, edge = 0;  // edge: the outline of the value; 0: by size
     float top = 0.24f, sx = -1, cx = 0.5f, quiet = 0;
     int x0 = 0, townX = 112, treeX = 100;
     std::vector<float> hist;  // levels of the last day, evenly spaced; empty: none

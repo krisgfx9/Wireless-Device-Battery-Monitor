@@ -1776,6 +1776,9 @@ void NoteSeen(const DeviceStatus& s) {
 // joined connection is listed under the device it was joined to, and when both answer, one reading wins (the more
 // complete one; never an average). They share one history, settings and statistics from then on.
 void JoinConnections(std::vector<DeviceStatus>& results) {
+    std::map<std::wstring, DeviceKind> kinds;
+    for (const auto& s : results) kinds[s.key] = s.kind;
+    if (device_prefs::SeparateMismatched(kinds)) g_prefsDirty = true;
     std::map<std::wstring, size_t> best;  // target key -> index of the winning reading
     auto score = [](const DeviceStatus& s) { return !s.connected ? 0 : s.percent < 0 ? 1 : s.asleep ? 2 : 3; };
     std::vector<bool> keep(results.size(), true), own(results.size(), true);
@@ -3046,7 +3049,7 @@ std::vector<Group> DeviceGroups(const std::wstring& key) {
         Row join = PickRow(T(L"Join with another connection"), {});
         join.value = T(L"Choose a device");
         for (TrayEntry* other : OrderedEntries(false)) {
-            if (other == &e || join.options.size() >= 64) continue;
+            if (other == &e || join.options.size() >= 64 || !device_prefs::CanJoin(e.st.kind, other->st.kind)) continue;
             std::wstring label = DisplayName(*other);
             if (!other->st.via.empty()) label += L"  \u00B7  " + std::wstring(T(other->st.via));
             const std::wstring target = other->st.key;

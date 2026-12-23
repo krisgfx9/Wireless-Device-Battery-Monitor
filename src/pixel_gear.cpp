@@ -248,7 +248,7 @@ struct Paint {
         int w, h;
         Size(r, w, h);
         const int bob = Rnd(std::sin(T * 2) * (tiny ? 0.6 : 1)), x = Rnd(cx - w / 2.0),
-                  y = Rnd(Cl(sy - h * 0.62 + bob, tiny ? (k.xmas ? 3.0 : 1.0) : 2.0, (double)(D.rows - h - 1)));
+                  y = Rnd(Cl(sy - h * 0.62 + bob, tiny ? (k.xmas ? 3.0 : 1.0) : 2.0, (double)(D.rows - h - (k.bigArt ? 0 : 1))));
         Each(r, [&](int i, int j, char ch) {
             D.Set(x + i, y + j, y + j > sy + 1 ? (Hs(i, j) < 0.35 ? p.deep : ch == 'a' || ch == 'w' ? p.b : p.k) : Ink(ch));
         });
@@ -330,7 +330,7 @@ struct Paint {
         double cx = k.sx >= 0 ? k.sx : H ? nowX : tiny ? D.cols - 9 : D.cols * 0.68;
         if (!H && S.mx > -50 && !tiny) cx += Cl((S.mx - cx) * 0.35, -9.0, 7.0);
         const int sy = k.st == St::Steps ? Rnd(bot - (bot - top) * 0.6) : f(Cl(Rnd(cx), 0, D.cols - 1));
-        Marks(Float(k.id, !tiny, !k.noHat, cx, sy), sy);
+        Marks(Float(k.id, !tiny || k.bigArt, !k.noHat, cx, sy), sy);
         if (H && S.mx > 0 && S.mx < nowX && !tiny) Reading(Fl(S.mx), f(Fl(S.mx)), lv(Fl(S.mx)), bot, false);
     }
     void Reading(int x, int y, double v, int bot, bool tall) {  // the level under the mouse
@@ -718,12 +718,13 @@ void Draw(kui::Canvas& to, float x, float y, float scale, const Cfg& c, State& s
             i = e;
         }
     const Pal& p = q.p;
+    const float edge = c.edge ? c.edge : tiny ? 5.0f : 8.0f;
     const float fs = c.fs ? c.fs : tiny ? 24 : 64, vx = c.vx >= 0 ? c.vx : tiny ? 10 : 20, vy = c.vy >= 0 ? c.vy : tiny ? c.h - 10 : 142;
     if (!c.noValue && (c.scene == Scene::Gear || c.ownValue)) {
         const bool num = !c.ownValue && c.st != St::Unknown;
         const std::wstring v = c.ownValue ? c.value : num ? std::to_wstring(Rnd(s.level)) : L"?";
-        const float w = cv.Edged(v, vx, vy, fs, 800, p.ink, p.bg, tiny ? 5 : 8, kui::Left, tiny ? -1 : -2);
-        if (num && !c.noPercent) cv.Edged(L"%", vx + w + 3, vy, std::floor(fs * (tiny ? 0.55f : 0.36f) + 0.5f), 800, p.ink, p.bg, tiny ? 5 : 8);
+        const float w = cv.Edged(v, vx, vy, fs, 800, p.ink, p.bg, edge, kui::Left, tiny ? -1 : -2);
+        if (num && !c.noPercent) cv.Edged(L"%", vx + w + 3, vy, std::floor(fs * (tiny ? 0.55f : 0.36f) + 0.5f), 800, p.ink, p.bg, edge);
     }
     if (!c.note.empty()) cv.Edged(c.note, c.w - c.noteRight, vy, 13, 700, p.ink, p.bg, 5, kui::Right);
     if (!c.tag.empty()) cv.Edged(c.tag, 10, 6 + c.tagSize, c.tagSize, 700, p.ink, p.bg, 4);
