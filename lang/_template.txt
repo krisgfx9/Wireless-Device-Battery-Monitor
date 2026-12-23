@@ -721,3 +721,5 @@ Hide Christmas tree =
 Snow under the pot = 
 Steady = 
 String lights = 
+Size on the taskbar = 
+Small: as in version 1.1.4 = 

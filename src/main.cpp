@@ -184,6 +184,7 @@ bool g_runtimeWidget = false;  // optionally show estimated remaining hours inst
 std::wstring g_widgetMonitor = L"all";  // which taskbars show the widget: "all", "main" or one monitor id
 bool g_widgetBackground = false;  // draw a plate behind the taskbar text (transparent taskbar themes)
 bool g_showPercentSign = true;  // include '%' in taskbar battery labels (menu option)
+bool g_smallStrip = false;      // Classic: icons and numbers in the size of version 1.1.4 (option)
 bool g_showLevelBar = false;    // thin level bar under percentage in Icon style (option)
 bool g_splitEarbuds = true;     // earbuds that report both sides: one strip item per side, marked L / R (option)
 widget::Style g_widgetStyle = widget::Style::Icon;  // "Battery style" on the taskbar; the fourth style, Tray, is !g_wantWidget
@@ -2798,6 +2799,12 @@ void SetStyle(int style) {
     ApplyStyle(style);
 }
 
+void SetSmallStrip(bool on) {
+    g_smallStrip = on;
+    SaveBoolSetting(L"SmallTaskbarIcons", on);
+    widget::SetSmall(on);
+}
+
 void SetWindowsIcons(bool on) {
     g_windowsIcons = on;
     SaveBoolSetting(L"WindowsDeviceIcons", on);
@@ -3132,7 +3139,11 @@ settings_window::Content LookPage() {
     icons.kind = Row::Segments, icons.label = T(L"Device icons"), icons.enabled = g_style == kui::kClassic;
     icons.options = { { T(L"New"), !g_windowsIcons, [] { SetWindowsIcons(false); } }, { L"Windows", g_windowsIcons, [] { SetWindowsIcons(true); } } };
     icons.note = T(L"Windows: the symbols from before");
-    c.left = { std::move(mode), { T(L"Style"), { style, icons }, L"" },
+    Row size;
+    size.kind = Row::Segments, size.label = T(L"Size on the taskbar"), size.enabled = strip && g_style == kui::kClassic;
+    size.options = { { T(L"Normal"), !g_smallStrip, [] { SetSmallStrip(false); } }, { T(L"Small"), g_smallStrip, [] { SetSmallStrip(true); } } };
+    size.note = T(L"Small: as in version 1.1.4");
+    c.left = { std::move(mode), { T(L"Style"), { style, icons, size }, L"" },
                { T(L"Colours"), { Noted(SwitchRow(L"", g_brandColors, [] { SetBrandColors(!g_brandColors); }), T(L"Brand colors (Razer green, Logitech blue, ...)")),
                                   Noted(SwitchRow(L"", g_widgetBackground, [] { SetWidgetBackground(!g_widgetBackground); }, strip), T(L"Background behind taskbar text (for transparent taskbars)")) }, L"" } };
     c.right = {
@@ -4494,6 +4505,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdLine, int) {
     g_showPercentSign = LoadShowPercentSign();
     widget::SetShowPercentSign(g_showPercentSign);
     g_showLevelBar = LoadShowLevelBar();
+    g_smallStrip = LoadBoolSetting(L"SmallTaskbarIcons", false);
+    widget::SetSmall(g_smallStrip);
     g_splitEarbuds = LoadBoolSetting(L"SplitEarbuds", true);
     widget::SetShowLevelBar(g_showLevelBar);
     g_connectionIcons = LoadConnectionIcons();

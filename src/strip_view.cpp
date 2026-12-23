@@ -163,9 +163,16 @@ void Glyph(Canvas& cv, const WidgetItem& it, float x, float y, float size, Col c
 float Reading(Canvas& cv, const WidgetItem& it, float x, float y, float h, float size, const Look& look, const Tok& t, bool draw) {
     const Col fg = it.dim ? t.off : Low(it) ? t.bad : t.fg;
     const std::wstring v = Value(it);
-    float at = cv.Width(v, size, 700, kui::Display);
-    if (draw) cv.Text(v, x, y, 0, h, size, 700, fg, kui::Left, kui::Display);
-    if (look.percentSign && Percent(it)) {
+    float at;
+    if (look.smaller) {  // thin, with a % of the same size
+        const std::wstring all = look.percentSign && Percent(it) ? v + L"%" : v;
+        at = cv.Width(all, size, 400);
+        if (draw) cv.Text(all, x, y, 0, h, size, 400, fg);
+    } else {
+        at = cv.Width(v, size, 700, kui::Display);
+        if (draw) cv.Text(v, x, y, 0, h, size, 700, fg, kui::Left, kui::Display);
+    }
+    if (look.percentSign && Percent(it) && !look.smaller) {
         const float u = std::max(7.0f, size * 0.55f);
         if (draw) cv.Text(L"%", x + at + 1, y + size * 0.12f, 0, h, u, 600, it.dim ? t.off : Low(it) ? t.bad : t.sub);
         at += 1 + cv.Width(L"%", u, 600);
@@ -301,7 +308,7 @@ std::unique_ptr<Canvas> PixelStrip(const std::vector<const WidgetItem*>& shown, 
 // The devices stand on the taskbar itself: nothing behind them, but a light wash under the mouse and the plate when it
 // floats or is asked for.
 constexpr float kGlyph = 20, kPad = 4;
-float ValueSize(const WidgetItem& it, const Look& look) { return (it.text.size() > 1 ? 12.0f : 14.0f) + (look.levelBar ? 0 : 2); }
+float ValueSize(const WidgetItem& it, const Look& look) { return look.smaller ? 13.0f : (it.text.size() > 1 ? 12.0f : 14.0f) + (look.levelBar ? 0 : 2); }
 float BarWidth(const WidgetItem& it) { return it.text.empty() ? 32.0f : 36.0f; }
 
 std::unique_ptr<Canvas> ClassicStrip(const std::vector<const WidgetItem*>& shown, int barW, int barH, bool vertical, const Look& look, std::vector<Spot>& spots) {
@@ -310,7 +317,8 @@ std::unique_ptr<Canvas> ClassicStrip(const std::vector<const WidgetItem*>& shown
     const float k0 = look.scale, room = (vertical ? barW : barH) / k0;
     const float fit = std::min(1.0f, (room - 4) / 32), k = k0 * fit, across = (vertical ? barW : barH) / k;
     probe.k = k;
-    const float gap = 3, edge = look.plate || look.ghost ? 4.0f : 2.0f;
+    const float gap = look.smaller && !look.ring && !look.stacked ? 6.0f : 3.0f, edge = look.plate || look.ghost ? 4.0f : 2.0f;
+    const float big = look.smaller ? 16.0f : kGlyph;
     WidgetItem none;
     none.dim = true, none.text = L"\u2013";
     std::vector<const WidgetItem*> list = shown.empty() ? std::vector<const WidgetItem*>{ &none } : shown;
@@ -352,10 +360,10 @@ std::unique_ptr<Canvas> ClassicStrip(const std::vector<const WidgetItem*>& shown
         else if (stacked && look.barOnly && Percent(*it) && !Mic(*it)) s.w = 2 * kPad + 22;
         else if (stacked) s.w = 2 * kPad + std::max(17.0f, Reading(probe, *it, 0, 0, 0, 12, look, t, false));
         else {
-            const float glyph = it->label.empty() ? kGlyph : std::max(18.0f, probe.Width(it->label, 9, 600));
+            const float glyph = it->label.empty() || look.smaller ? big : std::max(18.0f, probe.Width(it->label, 9, 600));
             float text = Reading(probe, *it, 0, 0, 0, ValueSize(*it, look), look, t, false);
-            if (look.levelBar && it->percent >= 0 && !Mic(*it)) text = std::max(text, BarWidth(*it));
-            s.w = 2 * kPad + glyph + 6 + text;
+            if (look.levelBar && !look.smaller && it->percent >= 0 && !Mic(*it)) text = std::max(text, BarWidth(*it));
+            s.w = 2 * kPad + glyph + (look.smaller ? 5 : 6) + text;
         }
         along += s.w + gap;
         spots.push_back(s);
@@ -377,7 +385,8 @@ std::unique_ptr<Canvas> ClassicStrip(const std::vector<const WidgetItem*>& shown
             const Col own = it.dim || Low(it) || it.charging ? 0 : Own(it, look.dark);
             cv->Arc(cx, cy, 15, 2.5f, 1, t.track);
             if (it.percent > 0) cv->Arc(cx, cy, 15, 2.5f, std::min(it.percent, 100) / 100.0f, own ? own : Level(it, t));
-            Glyph(*cv, it, cx - 8, cy - 8, 16, fg, look, t);
+            const float g = look.smaller ? 14.0f : 16.0f;
+            Glyph(*cv, it, cx - g / 2, cy - g / 2, g, fg, look, t);
         } else if (stacked && look.barOnly && Percent(it) && !Mic(it)) {
             Glyph(*cv, it, s.x + s.w / 2 - 9, s.y + 2, 18, fg, look, t);
             Bar(*cv, it, s.x + kPad, s.y + 25, 22, look, t);
@@ -387,19 +396,21 @@ std::unique_ptr<Canvas> ClassicStrip(const std::vector<const WidgetItem*>& shown
             Reading(*cv, it, s.x + (s.w - w) / 2, s.y + 18, 14, 12, look, t, true);
         } else {
             float x = s.x + kPad;
-            if (it.label.empty()) {
-                Glyph(*cv, it, x, s.y + 6, kGlyph, fg, look, t);
-                x += kGlyph;
+            if (it.label.empty() || look.smaller) {
+                Glyph(*cv, it, x, s.y + 16 - big / 2, big, fg, look, t);
+                x += big;
+                if (!it.label.empty())  // two of a kind: a tiny name on the corner of the icon
+                    cv->Edged(it.label, x + 3, s.y + 16 + big / 2 + 2.5f, 7, 600, fg, t.bar, 2, kui::Right);
             } else {  // two of a kind: a short name under the glyph
                 const float w = std::max(18.0f, cv->Width(it.label, 9, 600));
                 Glyph(*cv, it, x + w / 2 - 9, s.y + 1, 18, fg, look, t);
                 cv->Text(it.label, x, s.y + 20, w + 1, 11, 9, 600, it.dim ? t.off : t.sub, kui::Center);
                 x += w;
             }
-            x += 6;
+            x += look.smaller ? 5 : 6;
             const bool bar = look.levelBar && it.percent >= 0 && !Mic(it);
             Reading(*cv, it, x, s.y + (bar ? 5 : 7), 16, ValueSize(it, look), look, t, true);
-            if (bar) Bar(*cv, it, x, s.y + 24, BarWidth(it), look, t);
+            if (bar) Bar(*cv, it, x, s.y + 24, look.smaller ? cv->Width(Value(it) + (look.percentSign && Percent(it) ? L"%" : L""), 13, 400) : BarWidth(it), look, t);
         }
     }
     if (look.ghost) cv->Dash(0, top - 4, along, 40, 12, 1.2f, 4, 3, t.sky);

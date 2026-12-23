@@ -76,6 +76,8 @@ void SetBackground(bool on);
 void SetShowPercentSign(bool on);
 // Draw a thin level bar under numeric levels in the Icon style (kept across Create/Destroy).
 void SetShowLevelBar(bool on);
+// Classic: icons and numbers in the size of version 1.1.4.
+void SetSmall(bool on);
 // How each device is drawn (kept across Create/Destroy):
 //  * Icon: icon + percentage in one row
 //  * CompactPercent: icon above the percentage (no level bar), narrower; only where the taskbar is tall

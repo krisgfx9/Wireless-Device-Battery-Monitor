@@ -35,6 +35,7 @@ int g_hoverItem = -1;  // device under the mouse
 bool g_background;  // opaque rounded plate behind the text, for transparent / restyled taskbars
 bool g_showPercentSign = true;  // '%' after numeric levels (menu option, PR #1386)
 widget::Style g_style = widget::Style::Icon;  // icon + %, compact (icon above %, PR #525) or ring (PR #110)
+bool g_small = false;           // icons and numbers in the size of version 1.1.4 (option)
 bool g_showLevelBar = false;    // thin level bar under numeric levels in Icon style (menu option)
 bool g_animateCharging;  // charging icons fill green in a loop (menu option, PR #2463)
 bool g_connectionIcons;  // wireless mark after 2.4 GHz devices' levels (menu option, PR #2277)
@@ -764,6 +765,7 @@ strip_view::Look LookOf(HWND wnd, bool hover) {
     l.scale = Dpi() / 96.0f;
     l.percentSign = g_showPercentSign;
     l.levelBar = g_showLevelBar;
+    l.smaller = g_small;
     l.ring = g_style == widget::Style::Ring || g_autoRing;
     l.stacked = !l.ring && (g_style == widget::Style::CompactPercent || g_style == widget::Style::CompactBar);
     l.barOnly = l.stacked && g_style == widget::Style::CompactBar;
@@ -2087,6 +2089,13 @@ void SetStyle(Style style) {
 
 void SetShowPercentSign(bool on) {
     g_showPercentSign = on;
+    PaintAll();
+    if (g_wnd) Reposition();
+}
+
+void SetSmall(bool on) {
+    if (on == g_small) return;
+    g_small = on;
     PaintAll();
     if (g_wnd) Reposition();
 }

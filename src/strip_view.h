@@ -18,6 +18,7 @@ struct Look {
     bool dark = true;
     float scale = 1;         // the taskbar's dpi / 96
     bool percentSign = true, levelBar = false, ring = false, stacked = false, barOnly = false, links = false, animate = false;
+    bool smaller = false;  // Classic: the icons and numbers in the size of version 1.1.4
     bool plate = false;      // a plate behind all of it (floating, dragged, or chosen)
     bool ghost = false;      // the copy that follows the mouse: a dashed outline
     // barOnly: the level as a bar, without the number (a level that is only a word still shows).
