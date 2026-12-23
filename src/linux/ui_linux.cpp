@@ -1369,7 +1369,7 @@ void ShowLinuxReportWindow(GtkApplication* app) {
     g_signal_connect(btnCopy, "clicked", G_CALLBACK(OnReportCopy), data);
     gtk_box_append(GTK_BOX(btnRow), btnCopy);
 
-    GtkWidget* btnGitHub = gtk_button_new_with_label("Open GitHub issues");
+    GtkWidget* btnGitHub = gtk_button_new_with_label(WideToUtf8(T(L"Open GitHub issues")).c_str());
     gtk_widget_add_css_class(btnGitHub, "bh-btn");
     g_signal_connect(btnGitHub, "clicked", G_CALLBACK(OnReportOpenGitHub), data);
     gtk_box_append(GTK_BOX(btnRow), btnGitHub);

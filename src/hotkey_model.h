@@ -493,9 +493,11 @@ inline std::vector<const KnownShortcut*> Lookup(const Combo& c) {
 // Search box: a combo ("ctrl+alt+m") finds that exact shortcut, modifiers alone ("ctrl+alt") find every
 // shortcut using them, anything else matches words in the keys, the description or the app.
 // Rows of a "Digit" group are shown once.
-inline std::vector<const KnownShortcut*> Search(const std::wstring& query) {
+inline std::vector<const KnownShortcut*> Search(
+    const std::wstring& query, bool (*localizedMatch)(const KnownShortcut&, const std::wstring&) = nullptr) {
     std::vector<const KnownShortcut*> hits;
-    std::wstring q = Lower(Trim(query));
+    const std::wstring term = Trim(query);
+    const std::wstring q = Lower(term);
     Combo c;
     bool isCombo = !q.empty() && ParseCombo(q, c, true);
     std::wstring lastGroup;
@@ -505,7 +507,7 @@ inline std::vector<const KnownShortcut*> Search(const std::wstring& query) {
         else if (isCombo && c.vk) match = k.combo == c;
         else if (isCombo) match = (k.combo.mods & c.mods) == c.mods;
         else match = Lower(k.keys).find(q) != std::wstring::npos || Lower(k.what).find(q) != std::wstring::npos ||
-                     Lower(k.where).find(q) != std::wstring::npos;
+                     Lower(k.where).find(q) != std::wstring::npos || (localizedMatch && localizedMatch(k, term));
         if (!match) continue;
         bool group = k.keys.find(L"1-9, 0") != std::wstring::npos;
         if (group && !(isCombo && c.vk)) {

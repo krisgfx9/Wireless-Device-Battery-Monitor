@@ -980,7 +980,7 @@ void Create() {
     g.t = 0;
     QueryPerformanceFrequency(&g.freq);
 
-    g.wnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | (g.top ? WS_EX_TOPMOST : 0), kClass, L"String lights",
+    g.wnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | (g.top ? WS_EX_TOPMOST : 0), kClass, T(L"String lights"),
                             WS_POPUP, 0, 0, 1, 1, nullptr, nullptr, inst, nullptr);
     if (!g.wnd) { CloseHandle(g.mutex); g.mutex = nullptr; return; }
     Place();
