@@ -90,7 +90,8 @@ void Read(Level& l) {
         r.off = (mi.fState & MFS_DISABLED) != 0;
         r.checked = (mi.fState & MFS_CHECKED) != 0;
         r.radio = (mi.fType & MFT_RADIOCHECK) != 0;
-        r.bmp = mi.hbmpItem && (INT_PTR)mi.hbmpItem > 11 ? mi.hbmpItem : nullptr;
+        // A valid bitmap handle can be negative when interpreted as a signed integer.
+        if (mi.hbmpItem && GetObjectType(mi.hbmpItem) == OBJ_BITMAP) r.bmp = mi.hbmpItem;
         const auto d = g_menu->decor.find(r.sub ? (UINT_PTR)r.sub : (UINT_PTR)r.id);
         if (d != g_menu->decor.end() && (r.sub || r.id)) {
             r.d = d->second;
