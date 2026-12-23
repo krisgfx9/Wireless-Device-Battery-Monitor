@@ -26,6 +26,7 @@ struct Model {
     const wchar_t* col;  // required collection tag in the path ("col02"), or nullptr
     int offset;          // battery byte
     int scale;           // battery multiplier
+    const wchar_t* via = L"2.4 GHz receiver / USB";
 };
 
 constexpr Kind KB = Kind::Keyboard, MS = Kind::Mouse;
@@ -57,8 +58,9 @@ const Model kModels[] = {
     { 0x1A1A, L"ROG Chakram X", MS, 0, 0, nullptr, 5, 1 },
     { 0x1A18, L"ROG Chakram X", MS, 0, 0, nullptr, 5, 1 },
     { 0x18A0, L"ROG Gladius II Wireless", MS, 0, 2, nullptr, 5, 25 },
-    { 0x197F, L"ROG Gladius III Wireless", MS, 0, 0, nullptr, 5, 1 },
-    { 0x197D, L"ROG Gladius III Wireless", MS, 0, 0, nullptr, 5, 1 },
+    // G-Helper (GladiusIIIWireless.cs) identifies 197F as the receiver and 197D as wired.
+    { 0x197F, L"ROG Gladius III Wireless", MS, 0, 0, nullptr, 5, 1, L"2.4 GHz receiver" },
+    { 0x197D, L"ROG Gladius III Wireless", MS, 0, 0, nullptr, 5, 1, L"USB cable" },
     { 0x1A72, L"ROG Gladius III Aimpoint", MS, 3, 2, L"col03", 5, 1 },
     { 0x1A72, L"ROG Gladius III Aimpoint", MS, 0, 0, nullptr, 5, 1 },
     { 0x1A70, L"ROG Gladius III Aimpoint", MS, 0, 0, nullptr, 5, 1 },
@@ -139,7 +141,7 @@ bool ReadModel(HidDev& d, const Model& m, DeviceStatus& s) {
     s.key = L"rog:" + Hex4(m.pid) + (m.kind == KB ? L":kb" : L":ms");
     s.name = m.name;
     s.kind = m.kind == KB ? DeviceKind::Keyboard : DeviceKind::Mouse;
-    s.via = m.reportId ? L"ROG Omni Receiver" : L"2.4 GHz receiver / USB";
+    s.via = m.reportId ? L"ROG Omni Receiver" : m.via;
     if (res == Reply::Asleep) {
         s.asleep = true;
     } else if (m.kind == KB) {
