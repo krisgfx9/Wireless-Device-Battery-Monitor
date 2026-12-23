@@ -1,6 +1,6 @@
 # BatteryHub
 
-*Formerly **Wireless Battery**. Version 1.1.0 renamed the app; an update keeps your settings, startup choice and battery history.*
+_Formerly **Wireless Battery**. Version 1.1.0 renamed the app; an update keeps your settings, startup choice and battery history._
 
 [![Support me on Ko-fi](https://img.shields.io/badge/Ko--fi-Support%20me-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/krisgfx)
 [![Donate with PayPal](https://img.shields.io/badge/PayPal-Donate-00457C?logo=paypal&logoColor=white)](https://www.paypal.com/paypalme/krisgfx)
@@ -15,7 +15,13 @@ Battery levels of your wireless mouse, headset, keyboard and controller, right o
 
 ![BatteryHub on the taskbar](docs/screenshot.png)
 
-> **Just want it working?** Download **[BatteryHub-Setup](https://github.com/krisgfx9/Wireless-Device-Battery-Monitor/releases/latest)** from the latest release. Use the per-user installation for setup without administrator rights; see the [installation notes](#install) for unsigned-app warnings and the all-users option.
+> **Just want it working?** Install via **WinGet**:
+>
+> ```cmd
+> winget install KrisgfxDevelopment.BatteryHub
+> ```
+>
+> Or download **[BatteryHub-Setup](https://github.com/krisgfx9/Wireless-Device-Battery-Monitor/releases/latest)** from the latest release. Use the per-user installation for setup without administrator rights; see the [installation notes](#install) for unsigned-app warnings and the all-users option.
 >
 > **Experienced users** can grab the portable zip, use the [command-line options](#command-line), or [build it from source](#build) with `make` or `build.bat`.
 >
@@ -438,30 +444,35 @@ These reports cover the listed connection modes and behaviors; battery confirmat
 
 [![Latest version](https://img.shields.io/github/v/release/krisgfx9/Wireless-Device-Battery-Monitor?label=latest%20version&style=for-the-badge)](https://github.com/krisgfx9/Wireless-Device-Battery-Monitor/releases/latest)
 
+### Via Windows Package Manager (WinGet)
+
+Install the latest official release directly from your terminal:
+
+```cmd
+winget install KrisgfxDevelopment.BatteryHub
+```
+
+To update an existing installation later:
+
+```cmd
+winget upgrade KrisgfxDevelopment.BatteryHub
+```
+
+### Manual Installation
+
 1. Download **`BatteryHub-Setup-<version>.exe`** from the [latest release](https://github.com/krisgfx9/Wireless-Device-Battery-Monitor/releases/latest).
 2. Run the installer. The default per-user installation needs no administrator rights.
    **Install for all users** requires administrator permission. Windows may show a SmartScreen warning because the app is not code-signed (see below).
 3. No separate runtime is required. HeadsetControl is bundled for the headsets that use it; check your device's table entry and [Limitations](#limitations) for any setup or firmware requirements.
 
-The installer adds a Start menu entry and an uninstaller (*Settings → Apps*), and can start the app
+The installer adds a Start menu entry and an uninstaller (_Settings → Apps_), and can start the app
 when you sign in. Prefer no installer? Download `BatteryHub-<version>-portable.zip`, unzip it
 anywhere and run `BatteryHub.exe`.
 
-**With [Scoop](https://scoop.sh):** this repository is also a Scoop bucket. It installs the portable zip
-for the current user, with a Start menu shortcut, and needs no administrator rights:
-
-```powershell
-scoop bucket add batteryhub https://git.krisgfx.com/krisgfx/Wireless-Device-Battery-Monitor
-scoop install batteryhub
-```
-
-Update it with `scoop update batteryhub`. A Scoop copy never updates itself: when a new version is
-out, the app's update dialog tells you to run that command instead. Settings live in the registry,
-so they survive updates and reinstalls.
-
 **Notes:**
-- **SmartScreen warning:** the exe is not code-signed, so Windows may say "Windows protected your PC". Click *More info → Run anyway*, or build it yourself.
-- **Tray-icon mode on Windows 11:** new tray icons go to the `^` overflow. Drag them onto the taskbar or enable them in *Settings → Personalization → Taskbar → Other system tray icons*.
+
+- **SmartScreen warning:** the exe is not code-signed, so Windows may say "Windows protected your PC". Click _More info → Run anyway_, or build it yourself.
+- **Tray-icon mode on Windows 11:** new tray icons go to the `^` overflow. Drag them onto the taskbar or enable them in _Settings → Personalization → Taskbar → Other system tray icons_.
 - **Keeping the app away from a device:** if a device misbehaves while the app is running, list it in the registry string `IgnoreDevices` under `HKCU\Software\WirelessBattery` as `VID:PID` pairs (hex, separated by commas, e.g. `28BD:0947, 1234:ABCD`; `--dump` shows the ids). The app then never opens it. Drawing tablets are skipped automatically.
 
 ## Updates on Windows
@@ -516,9 +527,22 @@ The Linux build uses the same flags with `wireless-battery` instead of `BatteryH
 also accepts `--help`. `--json` prints a stable array that scripts and bar widgets can parse:
 
 ```json
-[{"key":"kysona:373B:1085","name":"CX Wireless mouse","via":"2.4 GHz receiver","kind":"mouse",
-  "percent":85,"level":"","detail":"","charging":false,"asleep":false,"connected":true,
-  "millivolts":4029,"graceSec":1800}]
+[
+  {
+    "key": "kysona:373B:1085",
+    "name": "CX Wireless mouse",
+    "via": "2.4 GHz receiver",
+    "kind": "mouse",
+    "percent": 85,
+    "level": "",
+    "detail": "",
+    "charging": false,
+    "asleep": false,
+    "connected": true,
+    "millivolts": 4029,
+    "graceSec": 1800
+  }
+]
 ```
 
 `graceSec` is the normal retention interval for devices that stop answering. On Windows, [receiver-bound readings](docs/last-known-battery.md) can remain visible longer while the matching hardware is present.
@@ -675,8 +699,7 @@ The protocols come from these projects' research:
 - [inzone-buds-battery-tray](https://github.com/kinako19/inzone-buds-battery-tray) (kinako19) and [inzone-buds-battery-tray](https://github.com/takamachi66/inzone-buds-battery-tray) (takamachi66): Sony INZONE Buds
 - [OpenRazer](https://github.com/openrazer/openrazer): Razer
 - [Solaar](https://github.com/pwr-Solaar/Solaar) and the Logitech HID++ 2.0 documents: Logitech
-- [g435-battery-percentage](https://github.com/portyporty/g435-battery-percentage) and [logitech-g435-battery](https://github.com/deddroid/logitech-g435-battery): Logitech G435 (`0ADF` and `0ACB` dongles)
-- [g435-hub](https://github.com/minchiki/g435-hub): Logitech G435 (`0ACB` dongle: read timing, charging inference)
+- [g435-battery-percentage](https://github.com/portyporty/g435-battery-percentage) and [logitech-g435-battery](https://github.com/deddroid/logitech-g435-battery): Logitech G435 (`0ADF` dongle)
 - USB capture of G HUB, with HeadsetControl's Centurion battery parser as reference: Logitech G735 (`0AD8` dongle)
 - [rivalcfg](https://github.com/flozz/rivalcfg): SteelSeries mice (Rival Pro from its pull request #294)
 - [glorious-indicator](https://github.com/ikajdan/glorious-indicator) and [glorious-ctl](https://github.com/louis4craft/glorious-ctl): Glorious
@@ -687,6 +710,7 @@ The protocols come from these projects' research:
 - ATK's web configurator ([hub.atk.pro](https://hub.atk.pro)): ATK mice and the N9 Pro headset
 - [HaloBattery](https://github.com/HeyOkay/HaloBattery) PR #350 and [mouse-battery](https://github.com/qwr79/mouse-battery): ATK / VXE NK NANO dongle
 - [HaloBattery](https://github.com/HeyOkay/HaloBattery) (MIT): Audeze Maxwell, NZXT Lift Elite, Poly BT600, Razer Barracuda Pro, SteelSeries Arctis Nova Elite, ATK V75X and Endgame Gear XM2we, ported from its providers (each driver names its source)
+- [BatteryHub (Rust)](https://github.com/ferloom/Wireless-Device-Battery-Monitor) `src/drivers/roccat.rs` (GPL-3.0): ROCCAT Syn Max Air, from a USBPcap capture of ROCCAT Swarm
 - [HaloBattery](https://github.com/HeyOkay/HaloBattery) `providers/turtlebeach.py` and [halobattery-stealth700](https://github.com/PaulRichez/halobattery-stealth700) (PaulRichez, MIT): Turtle Beach Stealth 700 Gen 3; [Neap](https://github.com/lykosapps/Neap) (findings only): the Turtle Beach Swarm II device family
 - G-Wolves' web driver ([mouse.xyz](https://mouse.xyz)): G-Wolves models and their protocols
 - [BatteryWatch](https://github.com/B1Chat/BatteryWatch): CHERRY keyboards on the 2.4 GHz dongle (frame format and battery query)
@@ -750,25 +774,26 @@ The protocols come from these projects' research:
 software, but anything you distribute that is based on it must be released under the same license,
 with its source code.
 | **Sony PULSE Explore** | PULSE Explore earbuds on the PlayStation Link USB adapter (`054C:0ECC`, tested); left and right levels in the tooltip. Charging state and the case level are not read; the PULSE Elite headset on the same adapter is not covered | Read-only feature reports `82` / `A0` / `B0` on `FF01:0020`, as polled by the PlayStation Link PC app; `B0` byte 55 = left (low nibble) and right (high nibble) level on a 0-15 scale |
+
 - **Brand colors:** devices of 16 known brands get their maker's color, with a soft glow and a thin level bar under the
   Xbox, Samsung, Apple, Jabra, JBL, Cooler Master, Steam and Wobkey. Each color has a dark- and a light-taskbar shade. The brand
-| **Wobkey** | Rainy75 V2 keyboard on its 2.4 GHz receiver (`36B0:3071`, tested) or USB cable (`36B0:3075`, tested) | Passive `0xBB` battery telemetry every ~5 s on `FF60:0061` (read-only), with charging state |
+  | **Wobkey** | Rainy75 V2 keyboard on its 2.4 GHz receiver (`36B0:3071`, tested) or USB cable (`36B0:3075`, tested) | Passive `0xBB` battery telemetry every ~5 s on `FF60:0061` (read-only), with charging state |
 - **Keychron keyboards:** with stock firmware they only report their battery over Bluetooth (shown via the Bluetooth support). Over the 2.4 GHz receiver or the cable they need firmware with the battery patch ([docs/keychron_keyboard_firmware/README.md](docs/keychron_keyboard_firmware/README.md); Q6 Ultra 8K: [q6_ultra_8k.md](docs/keychron_keyboard_firmware/q6_ultra_8k.md)); updating the keyboard from Keychron Launcher removes it. Keychron mice are supported.
 - [Keychron/zmk](https://github.com/Keychron/zmk) (branch `rtl8762g`): the Ultra 8K keyboards' raw HID commands
-- **Audeze Maxwell dongles:** a dongle can stop passing battery queries to the headset while audio keeps playing, and then answers every query with an empty frame (seen on the Xbox dongle `3329:4B18` and on a Maxwell 2 dongle). From the second refresh in that state the headset shows *unknown, unplug the dongle and plug it back in* instead of *asleep*. Unplugging the dongle for a few seconds and plugging it back in brings the level back; no query is known to. See the [protocol notes](docs/audeze_maxwell.md#stuck-dongle).
+- **Audeze Maxwell dongles:** a dongle can stop passing battery queries to the headset while audio keeps playing, and then answers every query with an empty frame (seen on the Xbox dongle `3329:4B18` and on a Maxwell 2 dongle). From the second refresh in that state the headset shows _unknown, unplug the dongle and plug it back in_ instead of _asleep_. Unplugging the dongle for a few seconds and plugging it back in brings the level back; no query is known to. See the [protocol notes](docs/audeze_maxwell.md#stuck-dongle).
 - [HeadsetControl's Audeze Maxwell driver](https://github.com/Sapd/HeadsetControl/blob/master/lib/devices/audeze_maxwell_device.hpp), [HaloBattery PR #107](https://github.com/HeyOkay/HaloBattery/pull/107) and [HeadsetControl issue #573](https://github.com/Sapd/HeadsetControl/issues/573): Audeze Maxwell reply framing (length byte, acknowledgement and result messages) and the stuck-dongle state
-| **Marshall** | EMBERTON II speaker (Bluetooth, tested; firmware 14.0.35) | Standard Battery Level (`0x2A19`) read over Bluetooth LE without pairing (Windows cannot pair its LE side). The speaker's current LE address comes from its Google Fast Pair Message Stream, listen only. Read every 2 min; no charging state ([notes](docs/marshall.md)) |
-Also hardware-tested: AJAZZ AJ159 APEX on its 8K dock (`3151:5007`, Rongyuan receiver; name and battery level; charging untested). The level is the value the dock reports, the same one AJAZZ's own web driver reads; on the tested mouse it read 100% although the mouse was not believed to be full, so the dock may round it.
-| **IO by Red Square (experimental)** | Aurora Pro 8K (detected on hardware; reported battery level may differ from vendor software); Ergo Pro 8K (similar receiver HID layout, untested), receiver `3554:FB40`, `FF02:0002` 17-byte reports | Kysona-style read-only battery query, gated by HID layout to avoid BY keyboards; percentage calibration unverified |
-The Linux port can also be built with the modular CMake project (CMake 3.16+ and a C++17 compiler):
-cmake -S . -B build-cmake -DCMAKE_BUILD_TYPE=Release
-cmake --build build-cmake
-ctest --test-dir build-cmake --output-on-failure
-DESTDIR=/tmp/stage cmake --install build-cmake --prefix /usr
-`cmake --install` places the binary, desktop launcher, icon and license under the prefix; the udev
-rule is a separate `Udev` component. To create DEB / RPM / TGZ packages (requires `dpkg-deb` and
-`rpmbuild` for the respective generators):
-cpack --config build-cmake/CPackConfig.cmake -B dist
-Version and channel are overridable with `-DWB_VERSION=1.2.3 -DWB_CHANNEL=stable|test|dev`
-(defaults: `1.0.0` / `stable`). GitHub Actions builds, tests and packages the Linux port on every
-push and pull request via `.github/workflows/cmake-linux.yml`.
+  | **Marshall** | EMBERTON II speaker (Bluetooth, tested; firmware 14.0.35) | Standard Battery Level (`0x2A19`) read over Bluetooth LE without pairing (Windows cannot pair its LE side). The speaker's current LE address comes from its Google Fast Pair Message Stream, listen only. Read every 2 min; no charging state ([notes](docs/marshall.md)) |
+  Also hardware-tested: AJAZZ AJ159 APEX on its 8K dock (`3151:5007`, Rongyuan receiver; name and battery level; charging untested). The level is the value the dock reports, the same one AJAZZ's own web driver reads; on the tested mouse it read 100% although the mouse was not believed to be full, so the dock may round it.
+  | **IO by Red Square (experimental)** | Aurora Pro 8K (detected on hardware; reported battery level may differ from vendor software); Ergo Pro 8K (similar receiver HID layout, untested), receiver `3554:FB40`, `FF02:0002` 17-byte reports | Kysona-style read-only battery query, gated by HID layout to avoid BY keyboards; percentage calibration unverified |
+  The Linux port can also be built with the modular CMake project (CMake 3.16+ and a C++17 compiler):
+  cmake -S . -B build-cmake -DCMAKE_BUILD_TYPE=Release
+  cmake --build build-cmake
+  ctest --test-dir build-cmake --output-on-failure
+  DESTDIR=/tmp/stage cmake --install build-cmake --prefix /usr
+  `cmake --install` places the binary, desktop launcher, icon and license under the prefix; the udev
+  rule is a separate `Udev` component. To create DEB / RPM / TGZ packages (requires `dpkg-deb` and
+  `rpmbuild` for the respective generators):
+  cpack --config build-cmake/CPackConfig.cmake -B dist
+  Version and channel are overridable with `-DWB_VERSION=1.2.3 -DWB_CHANNEL=stable|test|dev`
+  (defaults: `1.0.0` / `stable`). GitHub Actions builds, tests and packages the Linux port on every
+  push and pull request via `.github/workflows/cmake-linux.yml`.
