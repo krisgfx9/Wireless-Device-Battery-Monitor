@@ -21,8 +21,9 @@ void Start(HWND wake, UINT msg);
 // Unregisters, so the other widgets close the gap.
 void Stop();
 
-// The width of the strip on `bar` in physical pixels, or 0 when the protocol does not place it there.
-void SetWidth(HWND bar, int width);
+// The width of the strip on `bar` in physical pixels, or 0 when the protocol does not place it there. False when
+// the strip takes no part, also because it is wider than the protocol allows (600 logical pixels).
+bool SetWidth(HWND bar, int width);
 Spot Place(HWND bar, int& left, int& right);
 
 }  // namespace taskbar_protocol

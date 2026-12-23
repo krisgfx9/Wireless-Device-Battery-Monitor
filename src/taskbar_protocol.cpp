@@ -139,9 +139,13 @@ void Stop() {
     g_names.clear();
 }
 
-void SetWidth(HWND bar, int width) {
-    if (!g_thread) return;
+bool SetWidth(HWND bar, int width) {
+    if (!g_thread) return false;
     Want want{};
+    UINT dpi = GetDpiForWindow(bar);
+    if (!dpi) dpi = 96;
+    const int logical = (width * 96 + (int)dpi - 1) / (int)dpi;
+    if (logical > TBW_MAX_WIDTH) width = 0;  // would be cut in the layout and cover the neighbour
     if (width > 0) {
         const HMONITOR mon = MonitorFromWindow(bar, MONITOR_DEFAULTTONEAREST);
         auto& name = g_names[bar];
@@ -150,9 +154,7 @@ void SetWidth(HWND bar, int width) {
             tbw_monitor_name(mon, buf);
             name = { mon, buf };
         }
-        UINT dpi = GetDpiForWindow(bar);
-        if (!dpi) dpi = 96;
-        want = Want{ name.second, (uint32_t)((width * 96 + (int)dpi - 1) / (int)dpi) };
+        want = Want{ name.second, (uint32_t)logical };
     }
     AcquireSRWLockExclusive(&g_lock);
     if (width > 0)
@@ -160,6 +162,7 @@ void SetWidth(HWND bar, int width) {
     else
         g_wants.erase(bar);
     ReleaseSRWLockExclusive(&g_lock);
+    return width > 0;
 }
 
 Spot Place(HWND bar, int& left, int& right) {

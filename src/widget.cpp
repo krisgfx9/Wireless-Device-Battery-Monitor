@@ -1018,8 +1018,8 @@ void PositionMirror(Mirror& m) {
     if (atFarLeft) left = farX;
     // Taskbar Widgets protocol: next to the clock on a Windows 11 taskbar the shared layout decides the spot
     // (taskbar_protocol.h). Until it has one, the strip is placed as above.
-    const bool byProtocol = !v && !atFarLeft && !shifted && IsXamlTaskbar(m.bar) && !IsDisplayFusionTaskbar(m.bar);
-    taskbar_protocol::SetWidth(m.bar, byProtocol ? (int)m.size.cx : 0);
+    const bool nextToClock = !v && !atFarLeft && !shifted && IsXamlTaskbar(m.bar) && !IsDisplayFusionTaskbar(m.bar);
+    const bool byProtocol = taskbar_protocol::SetWidth(m.bar, nextToClock ? (int)m.size.cx : 0);
     int spotLeft = 0, spotRight = 0;
     const auto spot = byProtocol ? taskbar_protocol::Place(m.bar, spotLeft, spotRight) : taskbar_protocol::Spot::Unknown;
     if (spot == taskbar_protocol::Spot::Hidden) {
@@ -2292,6 +2292,7 @@ bool Reposition() {
     if (g_dragging) return true;  // the mouse places the strip until the drop
     LoadFloat();
     if (g_floatMode && !g_myFinder) {  // floating: only the desktop popup shows
+        taskbar_protocol::SetWidth(g_taskbar, 0);
         SetPrimaryHidden(true);
         PlaceFloat();
         return true;
@@ -2512,8 +2513,8 @@ bool Reposition() {
     bool atFarLeft = !rtl && (g_farLeft || g_beforeApps || g_afterApps) && FarLeftX(g_taskbar, g_size.cx, farX);
     // Taskbar Widgets protocol: next to the clock on a Windows 11 taskbar the shared layout decides the spot
     // (taskbar_protocol.h). Until it has one, the strip is placed as above.
-    const bool byProtocol = !rtl && !atFarLeft && !customOffset && !g_rebar && IsXamlTaskbar(g_taskbar);
-    taskbar_protocol::SetWidth(g_taskbar, byProtocol ? (int)g_size.cx : 0);
+    const bool nextToClock = !rtl && !atFarLeft && !customOffset && !g_rebar && IsXamlTaskbar(g_taskbar);
+    const bool byProtocol = taskbar_protocol::SetWidth(g_taskbar, nextToClock ? (int)g_size.cx : 0);
     int spotLeft = 0, spotRight = 0;
     const auto spot = byProtocol ? taskbar_protocol::Place(g_taskbar, spotLeft, spotRight) : taskbar_protocol::Spot::Unknown;
     if (spot == taskbar_protocol::Spot::Hidden) {
