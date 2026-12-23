@@ -14,6 +14,8 @@
 
 Battery levels of your wireless mouse, headset, keyboard and controller, right on the Windows taskbar.
 
+https://github.com/user-attachments/assets/ce0cbb5c-39ba-45b3-9dc9-81da56bf9dcf
+
 ![BatteryHub on the taskbar](docs/screenshot.png)
 
 > **Just want it working?** Download **[BatteryHub-Setup](https://github.com/krisgfx9/Wireless-Device-Battery-Monitor/releases/latest)** from the latest release. Use the per-user installation for setup without administrator rights; see the [installation notes](#install) for unsigned-app warnings and the all-users option.
