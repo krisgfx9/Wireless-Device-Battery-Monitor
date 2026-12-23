@@ -125,15 +125,15 @@ private:
         if (!KeyFree(c)) {
             level = Level::Bad;
             if (!hits.empty())
-                return TF(L"Already in use, probably by {app}: {what}", { { L"app", hits.front()->where }, { L"what", hits.front()->what } });
+                return TF(L"Already in use, probably by {app}: {what}", { { L"app", T(hits.front()->where) }, { L"what", T(hits.front()->what) } });
             return T(L"Windows or another running app already uses these keys.");
         }
         if (hits.empty()) { level = Level::Good; return T(L"Free: nothing known uses these keys."); }
         const auto* k = hits.front();
         level = Level::Warn;
         if (k->global)
-            return TF(L"{app} uses this when it runs: {what}", { { L"app", k->where }, { L"what", k->what } });
-        return TF(L"Inside {app}: {what}. BatteryHub would take these keys from it.", { { L"app", k->where }, { L"what", k->what } });
+            return TF(L"{app} uses this when it runs: {what}", { { L"app", T(k->where) }, { L"what", T(k->what) } });
+        return TF(L"Inside {app}: {what}. BatteryHub would take these keys from it.", { { L"app", T(k->where) }, { L"what", T(k->what) } });
     }
     void Judge() { message_ = Say(now_.combo, sel_, level_); Repaint(); }
 
@@ -145,7 +145,13 @@ private:
         Judge();
     }
     void Find() {
-        found_ = hotkeys::Search(TextOf(search_));
+        found_ = hotkeys::Search(TextOf(search_), [](const hotkeys::KnownShortcut& shortcut, const std::wstring& term) {
+            const auto contains = [&](const std::wstring& text) {
+                return FindNLSStringEx(LOCALE_NAME_USER_DEFAULT, FIND_FROMSTART | NORM_IGNORECASE,
+                                       text.c_str(), -1, term.c_str(), -1, nullptr, nullptr, nullptr, 0) >= 0;
+            };
+            return contains(T(shortcut.what)) || contains(T(shortcut.where));
+        });
         foundScroll_ = 0;
         Repaint();
     }
@@ -253,10 +259,11 @@ private:
             if (ry + kFound <= y || ry >= y + area) continue;
             const auto* s = found_[i];
             Keycap(c, s->keys, fc[0], ry, kFound);
-            const std::wstring where = s->where + (s->global ? L"" : std::wstring(L" (") + T(L"in the app") + L")");
-            c.Text(s->what, fc[1], ry, fw[1], kFound, 13, 400, t().fg);
+            const std::wstring what = T(s->what);
+            const std::wstring where = T(s->where) + (s->global ? L"" : std::wstring(L" (") + T(L"in the app") + L")");
+            c.Text(what, fc[1], ry, fw[1], kFound, 13, 400, t().fg);
             c.Text(where, fc[2], ry, fw[2], kFound, 13, 400, t().sub);
-            Hot(3000 + (int)i, L, ry, in, kFound, s->keys + L": " + s->what + L", " + where, kwin::Role::Text);
+            Hot(3000 + (int)i, L, ry, in, kFound, s->keys + L": " + what + L", " + where, kwin::Role::Text);
         }
         if (found_.empty()) c.Text(T(L"Nothing known uses that."), L, y, in, 100, 13, 400, t().sub, Center);
         c.Unclip();

@@ -3101,7 +3101,7 @@ std::vector<Group> UnreadGroups() {
     std::vector<Group> out;
     Group g{ T(L"No battery info"), {}, T(L"Found, but BatteryHub cannot read their battery yet. The button copies the device's info and opens the request form.") };
     for (const auto& s : g_unsupported)
-        g.rows.push_back(ButtonRow(s.name, { { T(L"Request support..."), [s] {
+        g.rows.push_back(ButtonRow(T(s.name), { { T(L"Request support..."), [s] {
             CopyText(UnsupportedReport(s));
             // One click, one paste: the issue form opens with the info already in the clipboard.
             ShellExecuteW(nullptr, L"open", L"https://github.com/krisgfx9/Wireless-Device-Battery-Monitor/issues/new?template=device-request.yml",

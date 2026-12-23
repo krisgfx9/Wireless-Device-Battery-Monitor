@@ -36,7 +36,7 @@ Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
 CloseApplications=no
-; English, or Simplified Chinese on a Chinese Windows (PR #43); no language prompt.
+; Prefer the Windows language when it is available.
 ShowLanguageDialog=auto
 ; Authenticode signing, only when build-installer.ps1 gets -SignCommand (it defines Sign and the "sign" tool).
 #ifdef Sign
@@ -47,10 +47,27 @@ SignedUninstaller=yes
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "chinesesimp"; MessagesFile: "Languages\ChineseSimplified.isl"
+Name: "turkish"; MessagesFile: "compiler:Languages\Turkish.isl"
+
+[Messages]
+turkish.SelectDirBrowseLabel=Devam etmek için Sonraki'ye tıklayın. Başka bir klasör seçmek için Göz at'a tıklayın.
 
 [CustomMessages]
 english.AutostartTask=Start BatteryHub when I sign in to Windows
 chinesesimp.AutostartTask=登录 Windows 时启动 BatteryHub
+turkish.AutostartTask=Windows'ta oturum açtığımda BatteryHub'ı başlat
+StartApp=Start BatteryHub now
+turkish.StartApp=BatteryHub'ı şimdi başlat
+SupportApp=Enjoying BatteryHub? Support it on Ko-fi
+turkish.SupportApp=BatteryHub'ı Ko-fi üzerinden destekle
+CouldNotClose=BatteryHub could not close. Close it and try updating again.
+turkish.CouldNotClose=BatteryHub kapatılamadı. Uygulamayı kapatıp güncellemeyi yeniden deneyin.
+CouldNotReopen=BatteryHub could not reopen. Please start it manually or repair the installation.
+turkish.CouldNotReopen=BatteryHub yeniden açılamadı. Uygulamayı kendiniz açın veya kurulumu onarın.
+CannotWriteFolder=Setup cannot create or write to this folder:%n%1%n%nPlease choose a different folder.
+turkish.CannotWriteFolder=Kurulum programı bu klasörü oluşturamıyor veya klasöre yazamıyor:%n%1%n%nBaşka bir klasör seçin.
+CannotWriteFolderAsUser=Your account cannot create or write to this folder without administrator rights:%n%1%n%nChoose a folder you own (the default one always works), or close Setup, run it again and pick "Install for all users".
+turkish.CannotWriteFolderAsUser=Hesabınız yönetici hakları olmadan bu klasörü oluşturamaz veya klasöre yazamaz:%n%1%n%nKendi klasörlerinizden birini seçin. Varsayılan klasörü kullanabilir veya kurulum programını yeniden açıp "Tüm kullanıcılar için kurulsun" seçeneğini seçebilirsiniz.
 
 [Tasks]
 Name: "autostart"; Description: "{cm:AutostartTask}"
@@ -70,8 +87,8 @@ Type: files; Name: "{autoprograms}\Wireless Battery.lnk"
 Name: "{autoprograms}\BatteryHub"; Filename: "{app}\BatteryHub.exe"
 
 [Run]
-Filename: "{app}\BatteryHub.exe"; Description: "Start BatteryHub now"; Flags: nowait postinstall skipifsilent; Check: not IsUpdate
-Filename: "https://ko-fi.com/krisgfx"; Description: "Enjoying BatteryHub? Support it on Ko-fi"; Flags: shellexec postinstall unchecked skipifsilent nowait runasoriginaluser
+Filename: "{app}\BatteryHub.exe"; Description: "{cm:StartApp}"; Flags: nowait postinstall skipifsilent; Check: not IsUpdate
+Filename: "https://ko-fi.com/krisgfx"; Description: "{cm:SupportApp}"; Flags: shellexec postinstall unchecked skipifsilent nowait runasoriginaluser
 
 [UninstallRun]
 Filename: "{app}\BatteryHub.exe"; Parameters: "--quit"; Flags: runhidden waituntilterminated; RunOnceId: "QuitApp"
@@ -116,7 +133,7 @@ begin
     if QuitRunningApp() then
       AppClosedForUpdate := True
     else
-      Result := 'BatteryHub could not close. Close it and try updating again.';
+      Result := CustomMessage('CouldNotClose');
   end;
 end;
 
@@ -139,7 +156,7 @@ begin
     Started := False;
   end;
   if not Started then
-    MsgBox('BatteryHub could not reopen. Please start it manually or repair the installation.', mbInformation, MB_OK);
+    MsgBox(CustomMessage('CouldNotReopen'), mbInformation, MB_OK);
 end;
 
 function InstalledRunValue(): String;
@@ -212,13 +229,9 @@ begin
   if (CurPageID = wpSelectDir) and not WizardSilent() and not CanWriteTo(WizardDirValue()) then
   begin
     if IsAdminInstallMode() then
-      MsgBox('Setup cannot create or write to this folder:' + #13#10 + WizardDirValue() + #13#10#13#10 +
-        'Please choose a different folder.', mbError, MB_OK)
+      MsgBox(FmtMessage(CustomMessage('CannotWriteFolder'), [WizardDirValue()]), mbError, MB_OK)
     else
-      MsgBox('Your account cannot create or write to this folder without administrator rights:' + #13#10 +
-        WizardDirValue() + #13#10#13#10 +
-        'Choose a folder you own (the default one always works), or close Setup, run it again and ' +
-        'pick "Install for all users".', mbError, MB_OK);
+      MsgBox(FmtMessage(CustomMessage('CannotWriteFolderAsUser'), [WizardDirValue()]), mbError, MB_OK);
     Result := False;
   end;
 end;
