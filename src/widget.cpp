@@ -25,6 +25,8 @@ void ApplyLeftSpot();
 namespace {
 
 HWND g_wnd, g_taskbar, g_notify, g_rebar;
+constexpr wchar_t kXamlBridge[] = L"Windows.UI.Composition.DesktopWindowContentBridge";
+bool g_beforeXaml = false;  // the taskbar had no XAML content when the strip was made (Windows 10, or 11 still starting)
 bool g_chartOn = true;  // the hover card's 24-hour chart (menu option)
 UINT g_clickMsg, g_hoverMsg;
 bool g_light, g_hover;
@@ -1877,7 +1879,8 @@ bool Create(HINSTANCE inst, HWND notifyWnd, UINT clickMsg, UINT hoverMsg, bool l
     g_vertical = tb.bottom - tb.top > tb.right - tb.left;  // left / right taskbar: devices stacked in a column
     // Windows 11's taskbar is a XAML island; on Windows 10 the task buttons live in ReBarWindow32
     // and have to be narrowed so they never slide under the widget.
-    g_rebar = g_myFinder || FindWindowExW(g_taskbar, nullptr, L"Windows.UI.Composition.DesktopWindowContentBridge", nullptr)
+    g_beforeXaml = !g_myFinder && !FindWindowExW(g_taskbar, nullptr, kXamlBridge, nullptr);
+    g_rebar = !g_beforeXaml
                   ? nullptr
                   : FindWindowExW(g_taskbar, nullptr, L"ReBarWindow32", nullptr);
     g_notify = notifyWnd;
@@ -1965,6 +1968,8 @@ void Destroy() {
 
 bool Alive() {
     if (!(g_wnd && IsWindow(g_wnd) && g_taskbar && IsWindow(g_taskbar) && (!g_myFinder || g_compositionReady))) return false;
+    // Attached at sign-in before Windows 11 had put its XAML content on the taskbar: attach again, on top of it.
+    if (g_beforeXaml && FindWindowExW(g_taskbar, nullptr, kXamlBridge, nullptr)) return false;
     if (g_myFinder) {
         if (!IsValidFinderBar(g_taskbar)) {
             HWND better = FindMyFinderBar();

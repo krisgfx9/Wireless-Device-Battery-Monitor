@@ -57,6 +57,7 @@
 #include "krispy_ui.h"
 #include "krispy_win.h"
 #include "small_art.h"
+#include "startup.h"
 #include "strip_view.h"
 #include "game_overlay.h"
 #include "update_win.h"
@@ -128,8 +129,6 @@ const int kWarnLevels[] = { 50, 40, 30, 20, 15, 10, 5 };
 const wchar_t* kReleasesPage = L"https://git.krisgfx.com/krisgfx/Wireless-Device-Battery-Monitor/releases";
 
 const wchar_t* kAppName = L"BatteryHub";
-const wchar_t* kRunKey = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
-const wchar_t* kRunValue = L"WirelessBattery";
 
 const wchar_t* kSettingsKey = L"Software\\WirelessBattery";
 
@@ -720,10 +719,7 @@ void SavePollSeconds(DWORD seconds) {
 
 bool AutostartEnabled() {
     if (packaged::IsPackaged()) return false;  // the startup task is managed in Windows settings
-    wchar_t buf[MAX_PATH * 2];
-    DWORD sz = sizeof(buf);
-    if (RegGetValueW(HKEY_CURRENT_USER, kRunKey, kRunValue, RRF_RT_REG_SZ, nullptr, buf, &sz) != ERROR_SUCCESS) return false;
-    return _wcsicmp(buf, (L"\"" + ExePath() + L"\"").c_str()) == 0;
+    return startup::Enabled(ExePath());  // off as well when it is switched off in Task Manager or Windows settings
 }
 
 void SetAutostart(bool on) {
@@ -731,15 +727,8 @@ void SetAutostart(bool on) {
         ShellExecuteW(nullptr, L"open", L"ms-settings:startupapps", nullptr, nullptr, SW_SHOWNORMAL);
         return;
     }
-    HKEY k;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, kRunKey, 0, KEY_SET_VALUE, &k) != ERROR_SUCCESS) return;
-    if (on) {
-        std::wstring v = L"\"" + ExePath() + L"\"";
-        RegSetValueExW(k, kRunValue, 0, REG_SZ, (const BYTE*)v.c_str(), (DWORD)((v.size() + 1) * sizeof(wchar_t)));
-    } else {
-        RegDeleteValueW(k, kRunValue);
-    }
-    RegCloseKey(k);
+    if (!startup::Set(on, ExePath()) && on)  // blocked (security software, a company policy): show where to turn it on
+        ShellExecuteW(nullptr, L"open", L"ms-settings:startupapps", nullptr, nullptr, SW_SHOWNORMAL);
 }
 
 // ---- icon rendering ---------------------------------------------------------------------------
@@ -4433,6 +4422,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdLine, int) {
     HANDLE mutex = CreateMutexW(nullptr, TRUE, L"Local\\WirelessBatteryTray");
     if (GetLastError() == ERROR_ALREADY_EXISTS) return 0;
     updates::Initialize();
+    if (!g_demo && !packaged::IsPackaged()) startup::Repair(ExePath());
 
     g_lightTaskbar = ReadLightTaskbar();
     ApplyMenuTheme(g_lightTaskbar);

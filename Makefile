@@ -352,6 +352,8 @@ test: test-registered test-update-core test-update-win test-update-signature
 	./build/menu_devices_test.exe
 	$(CXX) -std=c++17 -O2 -Wall -Wextra tests/device_join_test.cpp src/device_prefs.cpp -o build/device_join_test.exe
 	./build/device_join_test.exe
+	$(CXX) -std=c++17 -O2 -Wall -Wextra tests/startup_test.cpp src/startup.cpp -o build/startup_test.exe -ladvapi32
+	./build/startup_test.exe
 
 # Every tests/*_test.cpp must be built here or in tests/CMakeLists.txt, otherwise CI never runs it.
 test-registered:
