@@ -12,6 +12,13 @@
 //    A receiver holds up to seven children (ids 1-7, targets 09..0F); its property 36 is a bitmask of the
 //    connected ones (bit i = child i), as ckb-next's bragi_update_dongle_subdevs reads it. A headset
 //    receiver such as the HS80 RGB Wireless (0A6B) can carry a Slipstream mouse in a later slot.
+//  * Slipstream v2 receiver (1B1C:2B1B, e.g. Vanguard 96 Wireless): the same properties in another framing.
+//    Request <target> 01 <tag> <command...>, reply <target> <link status> <tag> <command> <status> <value LE>
+//    (unnumbered reports). Target 0 is the receiver, 1-7 its children (property 36 as above).
+//    The receiver and each child refuse every GET until they got a session greeting, 1B 01 <4 bytes>, which they
+//    echo: the receiver answers status 03, a child link status 0F. The greeting is only sent after such a refusal
+//    and changes no setting; hardware mode is never left. Framing and greeting from OpenLinkHub
+//    (https://github.com/jurkovic-nikola/OpenLinkHub, src/devices/slipstreamV2), offsets checked on hardware.
 //  * Compx mice (e.g. Corsair Sabre V2 Pro Ultralight Wireless, 1B1C:2B2A):
 //    17-byte report ID 08, command 03 = online status, command 04 = battery.
 //    Byte 6 = percent, byte 7 = charging, bytes 8-9 = millivolts, byte 16 = checksum.
@@ -115,6 +122,9 @@ private:
 struct PairedModel { USHORT pid; const wchar_t* name; DeviceKind kind; };
 const PairedModel kPairedModels[] = {
     { 0x1B7E, L"Corsair Dark Core RGB Pro SE", DeviceKind::Mouse },  // tested on Slipstream receiver 1BDC
+    { 0x2B0F, L"Corsair Vanguard 96 Wireless", DeviceKind::Keyboard },  // tested on Slipstream v2 receiver 2B1B
+    { 0x2B21, L"Corsair Vanguard 99 Air", DeviceKind::Keyboard },  // id from OpenLinkHub, untested
+    { 0x2B1C, L"Corsair Nightsword v2", DeviceKind::Mouse },       // id from OpenLinkHub, untested
 };
 // Corsair headsets use product ids 0Axx, newer ones 2Axx (Virtuoso MAX for Xbox 2A01 behind receiver 2A03).
 bool IsHeadsetPid(unsigned pid) { return (pid >> 8) == 0x0A || (pid >> 8) == 0x2A; }
@@ -133,6 +143,90 @@ std::vector<BYTE> Targets(bool haveBits, unsigned bits) {
         if (haveBits ? ((bits >> i) & 1) != 0 : i <= 3) t.push_back((BYTE)(0x08 | i));
     t.push_back(0x08);
     return t;
+}
+
+// Slipstream v2 receivers: see the top of the file.
+constexpr USHORT kSlipstreamV2Pid = 0x2B1B;
+
+class SlipstreamV2 {
+public:
+    explicit SlipstreamV2(const HidColl& c) { ok_ = d_.Open(c); }
+    bool ok() const { return ok_; }
+    // GET a property, greeting the target first when it refuses because it has no session yet.
+    bool Get(BYTE target, BYTE prop, unsigned& value) {
+        Result r = Query(target, prop, value);
+        if (r != Refused || target > 7 || greeted_[target]) return r == Ok;
+        greeted_[target] = true;  // at most one greeting per target and poll
+        return Greet(target) && Query(target, prop, value) == Ok;
+    }
+private:
+    enum Result { Ok, Refused, Silent };
+    // Reply bytes: [0] target, [1] link status, [2] tag, [3] command, [4] status, [5..] value.
+    bool Exchange(BYTE target, const std::vector<BYTE>& command, std::vector<BYTE>& r) {
+        std::vector<BYTE> req = { 0x00, target, 0x01, 0x01 };
+        req.insert(req.end(), command.begin(), command.end());
+        d_.Flush();
+        if (!d_.Write(req)) return false;
+        ULONGLONG end = GetTickCount64() + 300;
+        for (;;) {
+            int left = (int)((LONGLONG)end - (LONGLONG)GetTickCount64());
+            if (left <= 0) return false;
+            int n = d_.Read(r, left);
+            if (n < 0) return false;
+            if (n >= 9 && r[0] == target && r[2] == 0x01 && r[3] == command[0]) return true;
+        }
+    }
+    Result Query(BYTE target, BYTE prop, unsigned& value) {
+        std::vector<BYTE> r;
+        if (!Exchange(target, { 0x02, prop }, r)) return Silent;
+        if (r[1] != 0x00 || r[4] != 0x00) return Refused;
+        value = r[5] | (r[6] << 8) | (r[7] << 16) | ((unsigned)r[8] << 24);
+        return Ok;
+    }
+    bool Greet(BYTE target) {
+        ULONGLONG t = GetTickCount64();
+        const BYTE token[4] = { (BYTE)t, (BYTE)(t >> 8), (BYTE)(t >> 16), (BYTE)(t >> 24) };
+        std::vector<BYTE> r;
+        return Exchange(target, { 0x1B, 0x01, token[0], token[1], token[2], token[3] }, r) && r[1] == 0x00 &&
+               r[4] == 0x00 && std::equal(token, token + 4, r.begin() + 5);
+    }
+    HidDev d_;
+    bool ok_ = false;
+    bool greeted_[8] = {};
+};
+
+bool PollSlipstreamV2(PollContext& ctx, const HidColl& c, USHORT vid, USHORT pid) {
+    SlipstreamV2 b(c);
+    unsigned bits = 0;
+    if (!b.ok() || !b.Get(0, kPropChildren, bits)) return false;
+    ctx.Claim(vid, pid);  // the receiver answered, even when no child is awake
+    for (BYTE child = 1; child <= 7; child++) {
+        if (!((bits >> child) & 1)) continue;
+        unsigned level = 0;
+        bool ok = b.Get(child, 0x0F, level);
+        for (int retry = 0; ok && (level == 0 || level > 1000) && retry < 2; retry++) ok = b.Get(child, 0x0F, level);
+        if (!ok || level > 1000) continue;
+        DeviceStatus s;
+        s.key = L"corsair:" + Hex4(pid) + L":" + std::to_wstring(child);
+        s.name = L"Corsair wireless device";
+        unsigned devPid = 0;
+        if (b.Get(child, 0x12, devPid)) {
+            if (const PairedModel* m = FindPaired(devPid)) {
+                s.name = m->name;
+                s.kind = m->kind;
+            }
+        }
+        s.via = L"Corsair receiver";
+        s.percent = Clamp100((int)(level + 5) / 10);
+        s.graceSec = 1800;
+        unsigned charge = 0;
+        if (b.Get(child, 0x10, charge)) {
+            s.charging = charge == 1 || charge == 3;
+            s.full = charge == 3;
+        }
+        ctx.Add(s, vid, pid);
+    }
+    return true;
 }
 
 // Corsair Compx battery protocol (17-byte reports).
@@ -202,6 +296,14 @@ void PollCorsair(PollContext& ctx) {
                 return c.page() == 0xFF02 && c.usage() == 0x0002 && c.outLen() >= 17 && c.inLen() >= 17;
             })) {
                 if (PollCorsairCompx(ctx, *c, vid, pid, *model)) break;
+            }
+            continue;
+        }
+        if (pid == kSlipstreamV2Pid) {
+            for (const HidColl* c : ctx.Find(vid, pid, [](const HidColl& c) {
+                return c.page() == 0xFF42 && c.usage() == 0x0001 && c.outLen() == 65 && c.inLen() == 65;
+            })) {
+                if (PollSlipstreamV2(ctx, *c, vid, pid)) break;
             }
             continue;
         }
