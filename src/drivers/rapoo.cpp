@@ -11,6 +11,8 @@
 //    `BB B0 71 84 03 02 5F` (state 2 = charging, 95%).
 //  * VT3 Pro Max (receiver 24AE:1244, issue #2258): same passive seven-byte BB B0
 //    status reports on FF00:0002. Source: https://github.com/zbndev/rapoo_battery
+//  * VT9 Pro: passive Windows HID captures on receiver 185A and cable 418A (docs/rapoo.md).
+//    Allow 4 s per collection for the roughly 3 s push interval.
 // Legacy BB semantics are restricted to known product IDs; other Telink firmware differs.
 //  * VT9 PRO receiver 24AE:1205 (issue #4287, captured by its owner: BB B0 41 40 06 01 28 = 40 %). 1211, 1214,
 //    1227, 1230, 1231, 1235, 1213, 1845, 184B and 1861 come from device requests with the same 7-byte FF00:0002 collection; they are
@@ -54,8 +56,8 @@ const Model kModels[] = {
     { 0x4618, 0x1418, L"Rapoo VT9 Max" },
     { 0x4415, 0x1215, L"Rapoo VT3 Pro" },
     { 0x4433, 0x1233, L"Rapoo VT1 Pro Max" },
+    { 0x418A, 0x185A, L"Rapoo VT9 PRO" },
     // Receivers without a known cable id: the receiver is the identity.
-    { 0x185A, 0x185A, L"Rapoo VT9 PRO" },
     { 0x1200, 0x1200, L"Rapoo VT9 Air" },
     { 0x1205, 0x1205, L"Rapoo VT9 PRO" },
     { 0x1211, 0x1211, L"Rapoo VT9 PRO" },
@@ -75,7 +77,7 @@ bool IsLegacyVT3Pro(USHORT pid) {
            // VT9 PRO on its older 1K receiver: BB B0 42 40 06 01 LL every ~3 s (level matched Rapoo's software at
            // 21 % and 37 % on a user's mouse); the VT9 Air's 1200 sends the same frame (mouse_tool,
            // github.com/wjyugutou/mouse_tool, native/src/devices/vt9_air.rs).
-           pid == 0x185A || pid == 0x1200 || pid == 0x1205 ||
+           pid == 0x185A || pid == 0x418A || pid == 0x1200 || pid == 0x1205 ||
            // device requests with the same collection (untested)
            pid == 0x1211 || pid == 0x1214 || pid == 0x1227 || pid == 0x1230 || pid == 0x1231 || pid == 0x1235 ||
            pid == 0x1213 || pid == 0x1845 || pid == 0x184B || pid == 0x1861 ||
@@ -113,7 +115,7 @@ bool ReadBattery(std::unique_ptr<HidDev>& slot, const HidColl& c, Rapoo::Battery
     // A passive report can take several seconds (VT1 Pro Max ~4 s; VT9 Gen 2 ~5-10 s on first open),
     // so wait up to 5 s when no queued packet was buffered yet. One deadline covers unrelated packets.
     ULONGLONG start = GetTickCount64();
-    ULONGLONG end = start + 5000;
+    ULONGLONG end = start + ((c.pid == 0x185A || c.pid == 0x418A) ? 4000 : 5000);
     if (WaitBattery(*slot, battery, profile, end)) return true;
     // If a persistent handle failed immediately (e.g. receiver reset between polls), reopen once.
     if (!fresh && GetTickCount64() - start < 50) {
@@ -151,6 +153,7 @@ void PollRapoo(PollContext& ctx) {
             const Model* model = FindModel(battery.mousePid ? battery.mousePid : pid);
             USHORT identity = model ? (model->cable ? model->cable : model->receiver)
                                     : (battery.mousePid ? battery.mousePid : pid);
+            if (identity == 0x418A) identity = 0x185A;  // Preserve the original VT9 Pro receiver key.
             DeviceStatus s;
             s.key = L"rapoo:" + Hex4(identity);
             s.name = model ? model->name : HidProduct(*c);

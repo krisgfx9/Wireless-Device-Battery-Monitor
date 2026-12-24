@@ -105,6 +105,25 @@ int main() {
     assert(ctx.out.size() == 1 && ctx.out[0].charging && ctx.out[0].percent == 37);
     assert(ctx.out[0].via == L"USB cable");
 
+    // VT9 Pro receiver capture from docs/rapoo.md. The BB report has no transport field.
+    ctx = {};
+    ctx.colls = { Collection(0x185A, L"vt9-pro", 7) };
+    reports = { { L"vt9-pro", { { 0xBB, 0xB0, 0x42, 0x20, 3, 1, 0x41 } } } };
+    PollRapoo(ctx);
+    assert(ctx.out.size() == 1 && ctx.out[0].key == L"rapoo:185A");
+    assert(ctx.out[0].percent == 65 && !ctx.out[0].charging);
+    assert(ctx.out[0].via == L"2.4 GHz receiver");
+
+    // VT9 Pro on USB while its receiver remains plugged in.
+    ctx = {};
+    ctx.colls = { Collection(0x185A, L"vt9-pro", 7), Collection(0x418A, L"vt9-usb", 7) };
+    reports = { { L"vt9-pro", { { 0xBB, 0xB0, 0x42, 0x20, 3, 1, 0x41 } } },
+                { L"vt9-usb", { { 0xBB, 0xB0, 0x41, 0, 0x19, 2, 0x28 } } } };
+    PollRapoo(ctx);
+    assert(ctx.out.size() == 1 && ctx.out[0].key == L"rapoo:185A");
+    assert(ctx.out[0].via == L"USB cable" && ctx.out[0].charging && ctx.out[0].percent == 40);
+    assert(ctx.IsClaimed(0x24AE, 0x185A) && ctx.IsClaimed(0x24AE, 0x418A));
+
     // VT1 Pro Max uses the same BB report (issue #136 captures).
     ctx = {};
     ctx.colls = { Collection(0x1233, L"vt1pm", 7) };
