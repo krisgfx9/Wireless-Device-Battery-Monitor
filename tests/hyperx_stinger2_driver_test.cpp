@@ -134,6 +134,13 @@ int main() {
     assert(ctx.out[0].kind == DeviceKind::Headset && ctx.out[0].connected && ctx.out[0].percent == 62);
     assert(!ctx.out[0].charging && !ctx.out[0].full);
 
+    // Some receivers report a linked headset as 04 rather than 01.
+    Advance(kMinGapMs);
+    auto linked04 = Headset(true);
+    linked04[0x01] = Reply(0x01, { { 4, 0x04 } });
+    ctx = Poll({ consumer, rx }, linked04);
+    assert(ctx.out.size() == 1 && ctx.out[0].connected && ctx.out[0].percent == 62);
+
     // The retry 250 ms later, and the 3 / 5 / 10 / 15 s follow-ups after a USB arrival: nothing is sent,
     // the last reading is reported again.
     for (ULONGLONG step : { 250, 3000, 5000, 10000, 15000 }) {
