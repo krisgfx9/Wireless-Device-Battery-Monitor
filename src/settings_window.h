@@ -49,6 +49,7 @@ struct Group {
     std::wstring title;
     std::vector<Row> rows;
     std::wstring note;
+    const char* icon = nullptr;  // before the title
 };
 
 struct Content { std::vector<Group> left, right; };  // the Devices page has only `left`

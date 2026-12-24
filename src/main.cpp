@@ -2942,7 +2942,7 @@ void SetStripMode(bool widgetMode, bool myFinder) {
 
 // "Headset settings" of one device: a list per setting HeadsetControl offers for it (nothing is run to list them).
 Group HeadsetGroup(const std::wstring& key, const hsc::Info& info) {
-    Group g{ T(L"Headset settings"), {}, T(L"Shows the last choice made here.") };
+    Group g{ T(L"Headset settings"), {}, T(L"Shows the last choice made here."), "headset" };
     const device_prefs::Prefs* prefs = device_prefs::Find(key);
     for (const auto& i : headset_settings::Settings()) {
         const int n = headset_settings::ChoiceCount(i, info.caps, (int)info.eqPresets.size());
@@ -2969,7 +2969,7 @@ std::vector<Group> DeviceGroups(const std::wstring& key) {
     const auto change = [key](void (*set)(device_prefs::Prefs&, int), int v) { return [key, set, v] { set(device_prefs::Get(key), v); PrefsChanged(); }; };
     std::vector<Group> out;
     {
-        Group g{ g_wantWidget ? T(L"On the taskbar") : T(L"In the tray"), {}, L"" };
+        Group g{ g_wantWidget ? T(L"On the taskbar") : T(L"In the tray"), {}, L"", g_wantWidget ? "bar" : "tray" };
         g.rows.push_back(SwitchRow(g_wantWidget ? T(L"Show on the taskbar") : T(L"Show in the tray"), !IsHidden(key), [key] { ToggleHidden(key); }));
         if (g_wantWidget && widget::TaskbarCount() > 1) {
             RECT r{};
@@ -2986,7 +2986,7 @@ std::vector<Group> DeviceGroups(const std::wstring& key) {
         out.push_back(std::move(g));
     }
     {
-        Group g{ T(L"Name and icon"), {}, L"" };
+        Group g{ T(L"Name and icon"), {}, L"", "tag" };
         Row name;
         name.kind = Row::Name, name.label = T(L"Name"), name.value = DisplayName(e);
         name.buttons.push_back({ T(L"Reset"), [key] { ResetDeviceName(key); }, g_aliases.count(key) != 0 });
@@ -3013,7 +3013,7 @@ std::vector<Group> DeviceGroups(const std::wstring& key) {
         out.push_back(std::move(g));
     }
     {
-        Group g{ T(L"Battery"), {}, L"" };
+        Group g{ T(L"Battery"), {}, L"", "battery" };
         const int now = alerts::OverrideFor(g_alertOverrides, key);
         std::vector<Option> levels;
         const auto level = [&](const std::wstring& label, int v) { levels.push_back({ label, now == v, [key, v] { SetAlertOverride(key, v); } }); };
@@ -3053,7 +3053,7 @@ std::vector<Group> DeviceGroups(const std::wstring& key) {
         if (const hsc::Info* info = HeadsetControlFor(e, list)) out.push_back(HeadsetGroup(key, *info));
     }
     {
-        Group g{ T(L"Connection"), {}, L"" };
+        Group g{ T(L"Connection"), {}, L"", "link" };
         Row join = PickRow(T(L"Join with another connection"), {});
         join.value = T(L"Choose a device");
         for (TrayEntry* other : OrderedEntries(false)) {
@@ -3074,9 +3074,9 @@ std::vector<Group> DeviceGroups(const std::wstring& key) {
         out.push_back(std::move(g));
     }
     if (e.st.kind == DeviceKind::Gamepad && !e.st.btContainer.empty())
-        out.push_back({ T(L"Controller"), { SwitchRow(T(L"Never disconnect this controller when idle"), NoIdleDisconnect(key), [key] { ToggleNoIdleDisconnect(key); }, g_idleMinutes != 0) }, L"" });
+        out.push_back({ T(L"Controller"), { SwitchRow(T(L"Never disconnect this controller when idle"), NoIdleDisconnect(key), [key] { ToggleNoIdleDisconnect(key); }, g_idleMinutes != 0) }, L"", "gamepad" });
     out.push_back({ T(L"Data"), { ButtonRow(L"", { { T(L"Reset measurements..."), [key] { ResetMeasurements(key); } },
-                                                  { T(L"Delete device..."), [key] { DeleteDevice(key); }, true, kwin::Look::Danger } }) }, L"" });
+                                                  { T(L"Delete device..."), [key] { DeleteDevice(key); }, true, kwin::Look::Danger } }) }, L"", "data" });
     return out;
 }
 
@@ -3092,14 +3092,14 @@ SettingsAction Report(bool bug) {
 }
 
 std::vector<Group> GoneGroups() {
-    Group g{ T(L"Not connected"), {}, T(L"Known from earlier. Forgetting one removes its name, settings and history.") };
+    Group g{ T(L"Not connected"), {}, T(L"Known from earlier. Forgetting one removes its name, settings and history."), "linkoff" };
     for (const auto& key : GoneDevices()) g.rows.push_back(ButtonRow(KnownName(key), { { T(L"Forget..."), [key] { DeleteDevice(key); }, true, kwin::Look::Danger } }));
     return { std::move(g) };
 }
 
 std::vector<Group> UnreadGroups() {
     std::vector<Group> out;
-    Group g{ T(L"No battery info"), {}, T(L"Found, but BatteryHub cannot read their battery yet. The button copies the device's info and opens the request form.") };
+    Group g{ T(L"No battery info"), {}, T(L"Found, but BatteryHub cannot read their battery yet. The button copies the device's info and opens the request form."), "batteryask" };
     for (const auto& s : g_unsupported)
         g.rows.push_back(ButtonRow(s.name, { { T(L"Request support..."), [s] {
             CopyText(UnsupportedReport(s));
@@ -3114,14 +3114,14 @@ std::vector<Group> UnreadGroups() {
             SetAutoDetectEnabled(g_autoDetect);
             SaveBoolSetting(L"AutoDetect", g_autoDetect);
             RefreshSoon(0);
-        }) }, L"" });
+        }) }, L"", "bulb" });
     return out;
 }
 
 settings_window::Content LookPage() {
     settings_window::Content c;
     const bool strip = g_wantWidget;
-    Group mode{ T(L"Battery style"), {}, L"" };
+    Group mode{ T(L"Battery style"), {}, L"", "battery" };
     const auto taskbar = [&](const wchar_t* label, widget::Style style) {
         mode.rows.push_back(RadioRow(T(label), strip && g_widgetStyle == style, [style] { SetWidgetStyle(style); SetMode(true); }));
     };
@@ -3155,9 +3155,9 @@ settings_window::Content LookPage() {
     size.kind = Row::Segments, size.label = T(L"Size on the taskbar"), size.enabled = strip && g_style == kui::kClassic;
     size.options = { { T(L"Normal"), !g_smallStrip, [] { SetSmallStrip(false); } }, { T(L"Small"), g_smallStrip, [] { SetSmallStrip(true); } } };
     size.note = T(L"Small: as in version 1.1.4");
-    c.left = { std::move(mode), { T(L"Style"), { style, icons, size }, L"" },
+    c.left = { std::move(mode), { T(L"Style"), { style, icons, size }, L"", "roller" },
                { T(L"Colours"), { Noted(SwitchRow(L"", g_brandColors, [] { SetBrandColors(!g_brandColors); }), T(L"Brand colors (Razer green, Logitech blue, ...)")),
-                                  Noted(SwitchRow(L"", g_widgetBackground, [] { SetWidgetBackground(!g_widgetBackground); }, strip), T(L"Background behind taskbar text (for transparent taskbars)")) }, L"" } };
+                                  Noted(SwitchRow(L"", g_widgetBackground, [] { SetWidgetBackground(!g_widgetBackground); }, strip), T(L"Background behind taskbar text (for transparent taskbars)")) }, L"", "palette" } };
     c.right = {
         { T(L"On the taskbar"), {
             SwitchRow(T(L"Show percent sign (%)"), g_showPercentSign, [] { SetShowPercentSign(!g_showPercentSign); }, strip),
@@ -3166,10 +3166,10 @@ settings_window::Content LookPage() {
             SwitchRow(T(L"Show connection icons (2.4 GHz, Bluetooth, USB)"), g_connectionIcons, [] { SetConnectionIcons(!g_connectionIcons); }, strip),
             FlagRow(T(L"Animate charging devices"), g_animateCharging, L"AnimateCharging", [] { widget::SetAnimateCharging(g_animateCharging); }, strip),
             FlagRow(T(L"Show estimated time instead of % (when available)"), g_runtimeWidget, L"EstimatedRuntimeInWidget", [] { UpdateWidget(); }, strip),
-            SwitchRow(T(L"Switch to the ring style when there is no room"), g_ringWhenCrowded, [] { SetRingWhenCrowded(!g_ringWhenCrowded); }, strip && g_widgetStyle != widget::Style::Ring) }, L"" },
+            SwitchRow(T(L"Switch to the ring style when there is no room"), g_ringWhenCrowded, [] { SetRingWhenCrowded(!g_ringWhenCrowded); }, strip && g_widgetStyle != widget::Style::Ring) }, L"", "bar" },
         { T(L"Card"), {
             FlagRow(T(L"Show the last 24 hours in the card"), g_hoverChart, L"HoverCardChart", [] { widget::SetCardChart(g_hoverChart); UpdateWidget(); }, strip && g_recordHistory) },
-          T(L"Rest the mouse on a device to see its card") } };
+          T(L"Rest the mouse on a device to see its card"), "card" } };
     return c;
 }
 
@@ -3177,12 +3177,12 @@ settings_window::Content PositionPage() {
     settings_window::Content c;
     const bool strip = g_wantWidget;
     const Spot spot = CurrentSpot();
-    Group place{ T(L"Place"), {}, T(L"Tip: drag the widget to move it to any taskbar") };
+    Group place{ T(L"Place"), {}, T(L"Tip: drag the widget to move it to any taskbar"), "pin" };
     if (spot == Spot::Dragged) place.rows.push_back(RadioRow(T(L"Where you dragged it"), true, [] {}, strip));
     const std::pair<Spot, const wchar_t*> spots[] = { { Spot::Tray, L"Next to the notification area" }, { Spot::FarLeft, L"At the left end of the taskbar" },
                                                       { Spot::BeforeApps, L"Just before the taskbar apps" }, { Spot::AfterApps, L"Next to the taskbar apps" } };
     for (const auto& [s, label] : spots) place.rows.push_back(RadioRow(T(label), spot == s, [s = s] { SetSpot(s); }, strip));
-    Group fine{ T(L"Fine tuning"), {}, L"" };
+    Group fine{ T(L"Fine tuning"), {}, L"", "move" };
     {
         const int now = LoadTaskbarOffset();
         std::vector<Option> list;
@@ -3212,7 +3212,7 @@ settings_window::Content PositionPage() {
     c.left = { std::move(place), std::move(fine) };
 
     // With more than one monitor: which taskbars show the strip (all, main only, or one monitor).
-    Group bars{ T(L"Taskbars"), {}, L"" };
+    Group bars{ T(L"Taskbars"), {}, L"", "screens" };
     auto monitors = widget::OtherMonitors();
     g_widgetMonitor = widget::MonitorChoice();  // dragging the strip to another monitor's taskbar changes it
     const bool displayFusion = g_displayFusionBars || widget::DisplayFusionRunning();
@@ -3239,7 +3239,7 @@ settings_window::Content PositionPage() {
         SwitchRow(T(L"Keep last known battery for mice"), g_keepMouseLastKnown, [] { SetKeepMouseLastKnown(!g_keepMouseLastKnown); }, g_hideLastKnown),
         SwitchRow(T(L"Dim sleeping devices"), g_dimSleeping, [] { SetDimSleeping(!g_dimSleeping); }),
         SwitchRow(T(L"Show disconnected devices"), g_showDisconnectedDevices, [] { SetShowDisconnectedDevices(!g_showDisconnectedDevices); }),
-        SwitchRow(T(L"Move to tray when no devices"), g_trayWhenEmpty, [] { SetTrayWhenEmpty(!g_trayWhenEmpty); }, strip) }, L"" } };
+        SwitchRow(T(L"Move to tray when no devices"), g_trayWhenEmpty, [] { SetTrayWhenEmpty(!g_trayWhenEmpty); }, strip) }, L"", "moon" } };
     return c;
 }
 
@@ -3256,14 +3256,14 @@ settings_window::Content AlertsPage() {
                                       ButtonRow(T(L"Devices with their own level"), { { T(L"Use this level for all devices"), [] { ResetAlertOverrides(); }, !g_alertOverrides.empty() } }),
                                       FlagRow(T(L"Warn again at 10% and 5%"), g_tieredAlerts, L"TieredAlerts"),
                                       FlagRow(T(L"Warn when a battery won't last the day"), g_shortRuntimeAlert, L"ShortRuntimeAlert", nullptr, g_recordHistory) },
-                 T(L"Each device can have its own level under Devices.") },
+                 T(L"Each device can have its own level under Devices."), "batterylow" },
                { T(L"Charging"), { Noted(PickRow(L"", std::move(limits)), T(L"Notify when charged to (saves the battery)")),
-                                   FlagRow(T(L"Notify when fully charged"), g_chargedAlert, L"ChargedAlert") }, L"" } };
+                                   FlagRow(T(L"Notify when fully charged"), g_chargedAlert, L"ChargedAlert") }, L"", "plug" } };
     c.right = { { T(L"History"), { FlagRow(T(L"Record battery history"), g_recordHistory, L"RecordBatteryHistory", [] { UpdateWidget(); }),
-                                    ButtonRow(T(L"Recorded readings"), { { T(L"Clear all battery history"), [] { ClearAllHistory(); }, !battery_history::GetStore().samples.empty(), kwin::Look::Danger } }) }, L"" },
+                                    ButtonRow(T(L"Recorded readings"), { { T(L"Clear all battery history"), [] { ClearAllHistory(); }, !battery_history::GetStore().samples.empty(), kwin::Look::Danger } }) }, L"", "chart" },
                 { T(L"In tooltips"), { SwitchRow(T(L"Show time to empty in the menu and tooltips"), g_trackEmpty, [] { SetTrackEmpty(!g_trackEmpty); }, g_recordHistory),  // needs the recorded history
                                        SwitchRow(T(L"Time since charge"), g_trackSince, [] { SetTrackSince(!g_trackSince); }),
-                                       SwitchRow(T(L"Awake time (rough)"), g_trackAwake, [] { SetTrackAwake(!g_trackAwake); }) }, L"" } };
+                                       SwitchRow(T(L"Awake time (rough)"), g_trackAwake, [] { SetTrackAwake(!g_trackAwake); }) }, L"", "tooltip" } };
     return c;
 }
 
@@ -3295,12 +3295,12 @@ settings_window::Content OverlayPage() {
     colors.push_back({ T(L"Custom colour..."), !preset, run(M_COLOR_CUSTOM), 0, nullptr, true });
     Row color = PickRow(T(L"Icon colour"), std::move(colors), on);
     if (color.options[0].on) color.value = T(L"Automatic");
-    c.left = { { T(L"Overlay"), { SwitchRow(T(L"Show over games"), on, run(M_ON)), ButtonRow(T(L"Try it"), { { T(L"Preview for a few seconds"), run(M_PREVIEW) } }) }, L"" },
+    c.left = { { T(L"Overlay"), { SwitchRow(T(L"Show over games"), on, run(M_ON)), ButtonRow(T(L"Try it"), { { T(L"Preview for a few seconds"), run(M_PREVIEW) } }) }, L"", "layers" },
                { T(L"Where"), { RadioRow(T(L"Top left corner"), !placed && s.corner == Corner::TopLeft, run(M_TOP_LEFT), on),
                                 RadioRow(T(L"Top right corner"), !placed && s.corner == Corner::TopRight, run(M_TOP_RIGHT), on),
-                                RadioRow(placed ? T(L"Moved by you (click to move again)") : T(L"Move it anywhere (drag it)..."), placed, run(M_MOVE)) }, L"" },
+                                RadioRow(placed ? T(L"Moved by you (click to move again)") : T(L"Move it anywhere (drag it)..."), placed, run(M_MOVE)) }, L"", "corner" },
                { T(L"When"), { RadioRow(T(L"Only over full-screen games"), s.when == When::Fullscreen, run(M_FULLSCREEN), on),
-                               RadioRow(T(L"Always on top"), s.when == When::Always, run(M_ALWAYS), on) }, L"" } };
+                               RadioRow(T(L"Always on top"), s.when == When::Always, run(M_ALWAYS), on) }, L"", "clock" } };
     Row devices = PickRow(T(L"Devices"), {});
     devices.many = true;
     int in = 0;
@@ -3320,9 +3320,9 @@ settings_window::Content OverlayPage() {
     devices.enabled = !devices.options.empty();
     devices.value = TF(L"{count} of {all}", { { L"count", std::to_wstring(in) }, { L"all", all } });
     c.right = { { T(L"Look"), { size, PickRow(T(L"Background transparency"), std::move(clear), on), color,
-                                SwitchRow(T(L"Hide from screenshots and streams"), s.hideFromCapture, run(M_HIDE_CAPTURE), on) }, L"" },
+                                SwitchRow(T(L"Hide from screenshots and streams"), s.hideFromCapture, run(M_HIDE_CAPTURE), on) }, L"", "look" },
                 { T(L"What it shows"), { FlagRow(T(L"Device names"), g_ovNames, L"BatteryHubOverlayNames", UpdateOverlay),
-                                         FlagRow(T(L"Only devices with a low battery"), g_ovLowOnly, L"BatteryHubOverlayLowOnly", UpdateOverlay), devices }, L"" } };
+                                         FlagRow(T(L"Only devices with a low battery"), g_ovLowOnly, L"BatteryHubOverlayLowOnly", UpdateOverlay), devices }, L"", "list" } };
     return c;
 }
 
@@ -3363,29 +3363,29 @@ settings_window::Content SoundPage() {
         r.keys = ShortcutKeys(a);
         return r;
     };
-    c.left = { { T(L"Mute with a shortcut"), { mute(L"Microphone", hotkeys::Action::MicMute), mute(L"Headset sound", hotkeys::Action::Deafen) }, L"" },
+    c.left = { { T(L"Mute with a shortcut"), { mute(L"Microphone", hotkeys::Action::MicMute), mute(L"Headset sound", hotkeys::Action::Deafen) }, L"", "mute" },
                { T(L"Microphone state"), { SwitchRow(T(L"Show the microphone state next to the devices"), g_micInStrip, [] { SetMicInStrip(!g_micInStrip); }, g_wantWidget),
-                                           SwitchRow(T(L"Show the microphone state in the tray"), g_micIcon, [] { SetMicIcon(!g_micIcon); }) }, L"" } };
+                                           SwitchRow(T(L"Show the microphone state in the tray"), g_micIcon, [] { SetMicIcon(!g_micIcon); }) }, L"", "mic" } };
     if (const int sw = FirstBinding(hotkeys::Action::SwitchOutput); sw >= 0) {
         const std::wstring now = audio_mute::DeviceName(audio_mute::DefaultId(audio_mute::Flow::Render));
         Row r = ButtonRow(now.empty() ? std::wstring(T(L"Switch output device")) : now, { { T(L"Switch"), [] {
             if (int i = FirstBinding(hotkeys::Action::SwitchOutput); i >= 0) SwitchDevice(g_bindings[(size_t)i]);
         } } });
         r.keys = hotkeys::ComboText(g_bindings[(size_t)sw].combo);
-        c.left.push_back({ T(L"Output"), { r }, L"" });
+        c.left.push_back({ T(L"Output"), { r }, L"", "speaker" });
     }
     Group playing{ T(L"Now Playing"), { SwitchRow(T(L"Show what is playing on the taskbar"), now_playing::Enabled(), [] {
         if (now_playing::Enabled()) now_playing::Disable();
         else now_playing::Enable(g_inst, g_lightTaskbar, true);
         SaveBoolSetting(L"NowPlayingPanel", now_playing::Enabled());
-    }) }, L"" };
+    }) }, L"", "note" };
     AddNowPlayingRows(playing);
     c.right = { std::move(playing),
                 { T(L"Volume mixer"), { ButtonRow(T(L"Volume of each app"), { { T(L"App volumes..."), [] { volume_popup::ToggleMixer(g_inst); } } }),
-                                        SwitchRow(T(L"Show a volume mixer icon in the tray"), g_mixerIcon, [] { SetMixerIcon(!g_mixerIcon); }) }, L"" },
-                { T(L"Shortcuts"), { ButtonRow(T(L"All shortcuts"), { { T(L"Keyboard shortcuts..."), [] { OpenShortcuts(); } } }) }, L"" },
+                                        SwitchRow(T(L"Show a volume mixer icon in the tray"), g_mixerIcon, [] { SetMixerIcon(!g_mixerIcon); }) }, L"", "mixer" },
+                { T(L"Shortcuts"), { ButtonRow(T(L"All shortcuts"), { { T(L"Keyboard shortcuts..."), [] { OpenShortcuts(); } } }) }, L"", "key" },
                 { T(L"Headset"), { FlagRow(T(L"Headset controls (HeadsetControl)"), g_headsetControls, L"HeadsetControls", nullptr, true,
-                                           T(L"Lights, sidetone and more, in the menu of a headset")) }, L"" } };
+                                           T(L"Lights, sidetone and more, in the menu of a headset")) }, L"", "headset" } };
     return c;
 }
 
@@ -3407,8 +3407,8 @@ settings_window::Content GeneralPage() {
                                     g_idleAwarePolling = idleAware;
                                     UpdateEventSources();
                                     SetEvent(g_refreshEvt);  // let the worker pick up the new mode now
-                                }), T(L"Pause while the PC is idle (lets the screen turn off)")), start }, L"" },
-               { T(L"Bluetooth controllers"), { off }, T(L"They stay paired: press the home button to reconnect") } };
+                                }), T(L"Pause while the PC is idle (lets the screen turn off)")), start }, L"", "power" },
+               { T(L"Bluetooth controllers"), { off }, T(L"They stay paired: press the home button to reconnect"), "gamepad" } };
     // Automatic, every built-in or user-added language (in its own name), and a way to add one.
     i18n::Init();  // picks up language files added since the last time
     const std::wstring choice = i18n::Choice();
@@ -3417,11 +3417,11 @@ settings_window::Content GeneralPage() {
         languages.push_back({ l.name, !choice.empty() && !_wcsicmp(l.code.c_str(), choice.c_str()), [code = l.code] { SetLanguage(code); }, 0, LanguageFlag(l.code), languages.size() == 1 });
     Row language = PickRow(T(L"Language"), std::move(languages));
     if (choice.empty()) language.value = T(L"Automatic");
-    c.right = { { T(L"Language"), { std::move(language), ButtonRow(T(L"Missing yours?"), { { T(L"Add your own language..."), [] { i18n::OpenUserFolder(); } } }) }, L"" } };
+    c.right = { { T(L"Language"), { std::move(language), ButtonRow(T(L"Missing yours?"), { { T(L"Add your own language..."), [] { i18n::OpenUserFolder(); } } }) }, L"", "globe" } };
     if (xmas_tree::InSeason())
         c.right.push_back({ T(L"Until 10 January"), { SwitchRow(T(L"Christmas tree"), xmas_tree::Showing(), [] { xmas_tree::Command(xmas_tree::kMenuId); }),
-                                                    SwitchRow(T(L"String lights"), xmas_lights::Showing(), [] { xmas_tree::Command(xmas_tree::kLightsMenuId); }) }, L"" });
-    if (greeting::Today()) c.right.push_back({ T(L"Merry Krismas"), { ButtonRow(T(L"Krismas greeting"), { { T(L"Play"), [] { greeting::Play(); } } }) }, L"" });
+                                                    SwitchRow(T(L"String lights"), xmas_lights::Showing(), [] { xmas_tree::Command(xmas_tree::kLightsMenuId); }) }, L"", "tree" });
+    if (greeting::Today()) c.right.push_back({ T(L"Merry Krismas"), { ButtonRow(T(L"Krismas greeting"), { { T(L"Play"), [] { greeting::Play(); } } }) }, L"", "gift" });
     return c;
 }
 
@@ -3435,9 +3435,10 @@ settings_window::Content HelpPage() {
             SwitchRow(T(L"Automatically check for updates"), updates::AutomaticEnabled(), [] { updates::ToggleAutomatic(); }, updates::Supported()),
             // Every release, older ones included; each has its setup and checksum to download.
             ButtonRow(T(L"Older or newer version"), { { T(L"Install another version..."), [] { ShellExecuteW(nullptr, L"open", kReleasesPage, nullptr, nullptr, SW_SHOWNORMAL); } } }) }, L"" } };
+    if (!c.left.empty()) c.left[0].icon = "refresh";
     Group help{ T(L"Help"), { ButtonRow(T(L"A device is missing"), { { T(L"Request support for a device..."), Report(false) } }),
                               ButtonRow(T(L"Something is wrong"), { { T(L"Report a bug..."), Report(true) } }),
-                              ButtonRow(T(L"BatteryHub is free"), { { T(L"Support the project..."), [] { OpenSupportPage(); } } }) }, L"" };
+                              ButtonRow(T(L"BatteryHub is free"), { { T(L"Support the project..."), [] { OpenSupportPage(); } } }) }, L"", "help" };
     (c.left.empty() ? c.left : c.right).push_back(std::move(help));
     return c;
 }

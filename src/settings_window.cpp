@@ -247,7 +247,9 @@ protected:
         for (const Group& g : groups) {
             if (y > from) y += 16;
             if (!g.title.empty()) {
-                if (draw) c.Text(g.title, x, y, w, 18, 12, 700, t().sub);
+                const float side = g.icon ? 23.0f : 0.0f;  // the icon and its gap
+                if (draw && g.icon) c.Icon(g.icon, x, y + 2, 16, t().sub);
+                if (draw) c.Text(g.title, x + side, y, w - side, 18, 12, 700, t().sub);
                 y += 26;
             }
             if (!g.rows.empty()) {
