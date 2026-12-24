@@ -27,6 +27,7 @@ struct Cfg {
     bool xmas = false, live = false, still = false;
     bool noSprite = false, noPercent = false, noSnow = false, noValue = false, noHat = false, axis = false, sweep = false, noTree = false;
     bool bigArt = false;  // the full-size sprite, also in a small scene
+    bool bolt = false;    // on power: a bolt instead of the cable, and none when full
     int steps = 2;  // St::Steps: glasses filled, of three
     bool ownValue = false;  // `value` is shown instead of the level
     std::wstring value, tag, title, sub, note;

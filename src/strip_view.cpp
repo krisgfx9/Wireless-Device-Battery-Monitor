@@ -235,9 +235,10 @@ void Fit(gear::Cfg& c) {
     const std::wstring v = c.ownValue ? c.value : c.st == gear::St::Unknown ? std::wstring(L"?") : std::to_wstring((int)(c.v + 0.5f));
     float text = probe.Width(v, c.fs, 800);
     if (!c.ownValue && !c.noPercent) text += 3 + probe.Width(L"%", std::floor(c.fs * 0.55f + 0.5f), 800);
-    if (!c.tag.empty()) text = std::max(text, probe.Width(c.tag, c.tagSize, 700));
-    const float mark = c.st == gear::St::Charging ? 7.0f : c.st == gear::St::Low ? 3.0f : 1.0f;  // the bolt or "!" before it
-    const float after = c.st == gear::St::Asleep || c.st == gear::St::Charging ? 4.0f : 2.0f;
+    const bool cable = c.st == gear::St::Charging || c.st == gear::St::Full;  // it hangs beside the name
+    if (!c.tag.empty()) text = std::max(text, probe.Width(c.tag, c.tagSize, 700) + (cable && std::strncmp(c.id, "bud", 3) ? 5 * c.c : 0));
+    const float mark = c.st == gear::St::Low ? 3.0f : 1.0f;  // the "!" before it
+    const float after = c.st == gear::St::Asleep ? 4.0f : 2.0f;
     const float cells = std::max(32.0f, std::ceil((14 + text) / c.c) + mark + art + after);
     c.w = cells * c.c, c.sx = cells - after - art / 2, c.bigArt = true;
 }
@@ -538,7 +539,8 @@ std::unique_ptr<Canvas> PixelCard(const WidgetItem* it, const std::wstring& mess
         std::vector<std::wstring> sub{ it->via };
         for (const auto& r : it->rows)
             if (sub.size() < 2) sub.push_back(r.first + L" " + r.second);
-        if (it->full && !it->side.empty()) sub = { it->via, it->side }, c.note.clear();  // the device floats where the note is
+        if ((it->full || (it->charging && it->percent > 70)) && !it->side.empty())
+            sub = { it->via, it->side }, c.note.clear();  // the device and its cable float where the note is
         c.sub = Joined(sub);
         if (Mic(*it)) {
             c.h = 192, c.v = it->alert ? 18.0f : 100.0f, c.ownValue = true, c.value = it->text, c.fs = 44, c.vy = 118, c.noHat = true, c.sx = 42, c.sub = it->side;

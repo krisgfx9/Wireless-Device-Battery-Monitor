@@ -515,7 +515,7 @@ public:
     bool stopping = false;
     void Setup(HWND owner) {
         gear::Cfg g;
-        g.id = "headset", g.v = 45, g.st = gear::St::Charging, g.noValue = true, g.live = true, g.sx = 88;
+        g.id = "headset", g.v = 45, g.st = gear::St::Charging, g.noValue = g.bolt = true, g.live = true, g.sx = 88;
         Banner(g);
         kui::Canvas m(1, 1, 1);
         Open(owner, T(L"BatteryHub update"), 440, (kwin::CurrentStyle() ? 224 : 212) + m.Para(Note(), 0, 0, 340, 13, 18, 400, 0) - 18 +
@@ -567,7 +567,7 @@ public:
     std::wstring note;
     void Setup(HWND owner) {
         gear::Cfg g;
-        g.id = "headset", g.v = 60, g.st = gear::St::Full, g.noValue = true, g.live = true, g.sx = 88;
+        g.id = "headset", g.v = 60, g.st = gear::St::Full, g.noValue = g.bolt = true, g.live = true, g.sx = 88;
         Banner(g);
         kui::Canvas m(1, 1, 1);
         Open(owner, T(L"BatteryHub update"), 440, 44 + 8 + 64 + (note.empty() ? 0 : 16 + m.Para(note, 0, 0, 400, 13, 18, 400, 0)) + 24 + 36 + 20);

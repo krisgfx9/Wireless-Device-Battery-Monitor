@@ -239,28 +239,83 @@ struct Paint {
             default: return p.a;
         }
     }
-    struct Where { int x, y, w, h; };
-    Where Float(const char* id, bool big, bool hat, double cx, int sy) {
+    // Where the cable of a device on power goes in: 'a' from above into its back, 'b' from below, 'l' at `row` into its left side;
+    // 0: no cable. `still`: the top of the device without the waves, so the plug does not change sides when it bobs.
+    struct Port { char at = 0; int row = 0; };
+    bool Slim() const { return !tiny && D.cols < 24; }  // a compact tile: the number is under the device
+    Port Socket(const char* id, int h, int still) const {
+        const auto is = [&](const char* n) { return !std::strcmp(id, n); };
+        if (!std::strncmp(id, "bud", 3)) return { 'b' };  // they stand on it
+        const bool back = !is("headset") && !is("phone") && !is("speaker") && !is("mic");
+        if (!tiny) return { back || Slim() ? 'a' : 'b' };
+        if (still > 3 && (back || D.cols < 20)) return { 'a' };
+        return { 'l', std::max({ 1, 3 - still, std::min(back ? h / 4 : h * 2 / 3, D.rows / 3 - still) }) };  // above the number
+    }
+    struct Where { int x, y, w, h; const char* rows; Port port; };
+    // `calm`: the surface without its waves for a device on power, else -1. `ground`: the scene's, or the number under the device.
+    Where Float(const char* id, bool big, bool hat, double cx, int sy, int calm, int ground) {
         const std::string mini = std::string("m_") + id;
         const char* r = Find(big ? id : mini.c_str());
         if (!r) r = Find(mini.c_str());
         if (!r) r = Find("device");
         int w, h;
         Size(r, w, h);
-        const int bob = Rnd(std::sin(T * 2) * (tiny ? 0.6 : 1)), x = Rnd(cx - w / 2.0),
-                  y = Rnd(Cl(sy - h * 0.62 + bob, tiny ? (k.xmas ? 3.0 : 1.0) : 2.0, (double)(D.rows - h - (k.bigArt ? 0 : 1))));
+        const auto afloat = [&](int at) { return Rnd(Cl(at - h * 0.62, tiny ? (k.xmas ? 3.0 : 1.0) : 2.0, (double)(D.rows - h - (k.bigArt ? 0 : 1)))); };
+        const int bob = Rnd(std::sin(T * 2) * (tiny ? 0.6 : 1)), x = Rnd(cx - w / 2.0);
+        const Port port = calm < 0 ? Port{} : Socket(id, h, afloat(calm));
+        int y = afloat(sy + bob);
+        if (port.at == 'a') y = std::max(y, std::min(k.xmas ? 7 : 5, D.rows - h));  // room for the cable
+        if (port.at == 'b') y = std::max(k.xmas ? 3 : 1, std::min(y, ground - h - 4));
         Each(r, [&](int i, int j, char ch) {
             D.Set(x + i, y + j, y + j > sy + 1 ? (Hs(i, j) < 0.35 ? p.deep : ch == 'a' || ch == 'w' ? p.b : p.k) : Ink(ch));
         });
         if (k.xmas && hat) {
-            const int hx = x + w / 2 - (big ? 3 : 2), hy = y - (big ? 3 : 2);
+            const int hx = x + w / 2 - (big ? 3 : 2) - (port.at == 'a' ? 2 : 0), hy = y - (big ? 3 : 2);
             Each(Find(big ? "hat" : "hat2"), [&](int i, int j, char ch) { D.Set(hx + i, hy + j, ch == 'r' ? p.r : X(0xffffff)); });
             if (big) D.Set(hx + 6, hy + 1, X(0xffffff));
         }
-        return { x, y, w, h };
+        return { x, y, w, h, r, port };
+    }
+    // The power runs along the lead, a candy cane at Christmas.
+    void Cable(const char* id, const Where& B, int ground, bool full) {
+        const auto ink = [&](int i, int j) { return i >= 0 && j >= 0 && i < B.w && j < B.h && B.rows[j * (B.w + 1) + i] != '.'; };
+        const auto is = [&](const char* n) { return !std::strcmp(id, n); };
+        const bool green = !k.xmas && (is("phone") || is("speaker"));  // the water: a darker plug on it
+        const Col plug = X(!full ? 0x38bdf8 : green ? 0x0b7a55 : 0x34d399);
+        std::vector<std::pair<int, int>> lead;  // its cells, the far end first
+        if (B.port.at == 'b') {
+            int l = is("headset") ? B.w - 2 : B.w / 2, r = l, y = B.h;
+            if (is("buds") || is("budL") || is("budR")) {  // all stems
+                for (l = 0; l < B.w - 1 && !ink(l, y - 1); ++l) {}
+                for (r = B.w - 1; r > l && !ink(r, y - 1); --r) {}
+            }
+            while (y > 1 && !ink(l, y - 1)) --y;
+            y += B.y;
+            for (int j = ground - 1; j > y + 1; --j) lead.push_back({ B.x + (l + r) / 2, j });
+            D.Rect(B.x + l - 1, y, r - l + 3, 2, plug);
+        } else if (B.port.at == 'a') {
+            const int i = is("keyboard") || k.xmas ? B.w * 4 / 5 : (B.w - 1) / 2, x = B.x + i;  // beside the hat
+            int y = B.y;
+            while (y < B.y + B.h && !ink(i, y - B.y)) ++y;
+            const bool right = !tiny && !Slim() && D.cols < D.rows * 2;  // past the texts of a card
+            for (int j = D.cols - 1; right && j > x; --j) lead.push_back({ j, y - 4 });
+            for (int j = right ? y - 3 : 0; j < y - 2; ++j) lead.push_back({ x, j });
+            D.Rect(x - 1, y - 2, 3, 2, plug);
+        } else {
+            const int row = B.port.row, y = B.y + row;
+            int x = B.x;
+            while (x < B.x + B.w && !ink(x - B.x, row - 1) && !ink(x - B.x, row) && !ink(x - B.x, row + 1)) ++x;
+            for (int j = 0; j < y; ++j) lead.push_back({ x - 4, j });
+            lead.push_back({ x - 3, y });
+            D.Rect(x - 2, y - 1, 2, 3, plug);
+        }
+        for (int i = 0; i < (int)lead.size(); ++i) {
+            const int at = (((full ? i : i - Fl(T * 7)) % 4) + 4) % 4;
+            D.Set(lead[i].first, lead[i].second, k.xmas ? (at < 2 ? p.r : p.ink) : at == 0 && !full ? plug : p.ink);
+        }
     }
     void Marks(const Where& B, int sy) {
-        if (k.st == St::Charging) {
+        if (k.st == St::Charging && k.bolt) {
             const int x = B.x + B.w + 2;
             for (int y = 0; y < sy; ++y)
                 if ((y + Fl(T * 14)) % 4) D.Set(std::min(D.cols - 2, x), y, p.foam);
@@ -330,7 +385,11 @@ struct Paint {
         double cx = k.sx >= 0 ? k.sx : H ? nowX : tiny ? D.cols - 9 : D.cols * 0.68;
         if (!H && S.mx > -50 && !tiny) cx += Cl((S.mx - cx) * 0.35, -9.0, 7.0);
         const int sy = k.st == St::Steps ? Rnd(bot - (bot - top) * 0.6) : f(Cl(Rnd(cx), 0, D.cols - 1));
-        Marks(Float(k.id, !tiny || k.bigArt, !k.noHat, cx, sy), sy);
+        const bool cable = !k.bolt && (k.st == St::Charging || k.st == St::Full);
+        const int ground = Slim() && !k.noValue ? 15 : bot;
+        const Where B = Float(k.id, !tiny || k.bigArt, !k.noHat, cx, sy, cable ? Rnd(Y(k.v)) : -1, ground);
+        Marks(B, sy);
+        if (cable) Cable(k.id, B, ground, k.st == St::Full);
         if (H && S.mx > 0 && S.mx < nowX && !tiny) Reading(Fl(S.mx), f(Fl(S.mx)), lv(Fl(S.mx)), bot, false);
     }
     void Reading(int x, int y, double v, int bot, bool tall) {  // the level under the mouse
@@ -351,8 +410,8 @@ struct Paint {
             for (int y = Rnd(top) - 1; y < bot; ++y) D.Set(x0 - 1, y, p.dark), D.Set(x1, y, p.dark);
             Liquid(x0, x1, f, bot);
             const int c = (x0 + x1) / 2, sy = f(c);
-            const Where B = Float(b.id, true, i != 2, c + 0.5, sy + i % 2);
-            if (b.charging) D.Spr("bolt", x0 + 1, std::max(Rnd(top) + 1, B.y - 8), X(0xc9760a));
+            const Where B = Float(b.id, true, i != 2, c + 0.5, sy + i % 2, b.charging ? sy : -1, bot);
+            if (b.charging) Cable(b.id, B, bot, false);
             D.Rect(x0 - 1, bot, w + 2, 9, p.dark);
             const std::string s = std::to_string(b.level);
             D.Text(s + "%", c - (int)s.size() * 2 - 1, bot + 2, p.foam);
