@@ -171,7 +171,10 @@ int main() {
         // Captured: [06] 87 00 00 01 00 02 00 [3F] [10] -- the request, then level 63 and the cable state.
         std::vector<std::uint8_t> reply = Pad({ 0x06, 0x87, 0x00, 0x00, 0x01, 0x00, 0x02, 0x00, 0x3F, 0x10 }, 521);
         Reading r = DecodeBeiyingFeature(reply.data(), reply.size(), 6);
-        assert(r.answered && r.percent == 63 && r.wired && r.charging);
+        assert(r.answered && r.percent == 63 && r.wired && r.charging && !r.full);
+        reply[9] = 0x11;  // the charge has ended
+        r = DecodeBeiyingFeature(reply.data(), reply.size(), 6);
+        assert(r.answered && r.wired && !r.charging && r.full);
     }
 
     // ---- Beiying output (dongle): 19-byte frame, level at +4 ------------------------------

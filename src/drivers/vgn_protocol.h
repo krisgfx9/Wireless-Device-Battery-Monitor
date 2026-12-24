@@ -54,6 +54,7 @@ struct Reading {
     bool answered = false;  // the device replied to the battery query
     int percent = -1;       // 0..100, -1 when the reply carries no usable level
     bool charging = false;
+    bool full = false;      // on the cable and charged
     int millivolts = 0;     // 0 when the family does not report voltage
     bool wired = false;     // the link is a cable, so the level is meaningless or the board charges
 };

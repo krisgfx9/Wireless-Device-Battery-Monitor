@@ -256,6 +256,7 @@ void PollVgnClient(PollContext& ctx) {
             s.via = e->receiver ? L"2.4 GHz receiver" : (r.wired ? L"USB cable" : L"USB");
             s.percent = r.percent;
             s.charging = r.charging;
+            s.full = r.full;
             s.millivolts = r.millivolts;
             // VGN devices only refresh their level every few seconds; keep the last value across
             // the 60 s poll when the device naps.
