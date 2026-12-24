@@ -70,6 +70,8 @@ size_t BuildYongjiaxinRequest(uint8_t* out, size_t cap, uint8_t cmd);
 size_t BuildTjxRequest(uint8_t* out, size_t cap, uint8_t cmd);
 size_t BuildWeishengRequest(uint8_t* out, size_t cap, uint8_t cmd);
 size_t BuildBeiyingFeatureRequest(uint8_t* out, size_t cap, uint8_t cmd);
+// GetModel(130) on the same 520-byte feature report: [130][1][0][1][0][6] then zero padding.
+size_t BuildBeiyingModelRequest(uint8_t* out, size_t cap);
 size_t BuildBeiyingOutputRequest(uint8_t* out, size_t cap, uint8_t cmd, uint8_t sub, uint8_t reportId);
 size_t BuildRongyuanRequest(uint8_t* out, size_t cap, uint8_t cmd);
 size_t BuildByKeyboardRequest(uint8_t* out, size_t cap, uint8_t cmd, uint8_t reportId);
@@ -84,6 +86,9 @@ Reading DecodeYongjiaxin(const uint8_t* reply, size_t size, uint8_t reportId);
 Reading DecodeTjx(const uint8_t* reply, size_t size, uint8_t reportId);
 Reading DecodeWeisheng(const uint8_t* reply, size_t size, uint8_t reportId);
 Reading DecodeBeiyingFeature(const uint8_t* reply, size_t size, uint8_t reportId);
+// True when a GetModel(130) reply carries the Redragon K707's model code, 03 00 00 00 01 62 at +7 (the same code
+// its 3554:FA09 receiver answers).
+bool IsRedragonK707(const uint8_t* reply, size_t size);
 Reading DecodeBeiyingOutput(const uint8_t* reply, size_t size, uint8_t reportId);
 Reading DecodeRongyuan(const uint8_t* reply, size_t size, uint8_t reportId);
 Reading DecodeByKeyboard(const uint8_t* reply, size_t size, uint8_t reportId);

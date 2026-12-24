@@ -177,6 +177,19 @@ int main() {
         assert(r.answered && r.wired && !r.charging && r.full);
     }
 
+    // ---- Beiying feature, GetModel(130): the Redragon K707 on its cable -------------------
+    {
+        std::uint8_t req[520];
+        assert(BuildBeiyingModelRequest(req, sizeof(req)) == 520);
+        assert(req[0] == 130 && req[1] == 0x01 && req[2] == 0 && req[3] == 0x01 && req[4] == 0 && req[5] == 0x06);
+        std::vector<std::uint8_t> reply = Pad({ 0x06, 0x82, 0x01, 0x00, 0x01, 0x00, 0x06, 0x00, 0x03, 0x00, 0x00, 0x00, 0x01,
+                                                0x62 }, 520);
+        assert(IsRedragonK707(reply.data(), reply.size()));
+        reply[13] = 0x63;  // another model
+        assert(!IsRedragonK707(reply.data(), reply.size()));
+        assert(!IsRedragonK707(reply.data(), 10));
+    }
+
     // ---- Beiying output (dongle): 19-byte frame, level at +4 ------------------------------
     {
         std::vector<std::uint8_t> reply(19, 0);

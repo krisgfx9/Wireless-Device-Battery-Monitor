@@ -156,6 +156,39 @@ int main() {
         assert(ctx.out[0].via == L"USB");
     }
 
+    // ---- Redragon K707 on its cable (258A:010C): listed under its receiver entry's key ------------
+    {
+        // Captured: [06] 87 00 00 01 00 02 00 [3F] [10] -- the echoed GetBattery request, then level 63.
+        std::vector<BYTE> battery(520, 0);
+        const BYTE head[] = { 0x06, 0x87, 0x00, 0x00, 0x01, 0x00, 0x02, 0x00, 0x3F, 0x10 };
+        std::copy(head, head + sizeof(head), battery.begin());
+        // GetModel(130): the model code 03 00 00 00 01 62 at +7 plus the id.
+        std::vector<BYTE> k707(520, 0), other(520, 0);
+        const BYTE model[] = { 0x06, 0x82, 0x01, 0x00, 0x01, 0x00, 0x06, 0x00, 0x03, 0x00, 0x00, 0x00, 0x01, 0x62 };
+        std::copy(model, model + sizeof(model), k707.begin());
+        std::copy(model, model + sizeof(model), other.begin());
+        other[13] = 0x63;
+
+        PollContext ctx;
+        ctx.colls = { Collection(0x258A, 0x010C, L"k707", 0xFF00, 1, 520, true) };
+        reports = { { L"k707", { battery, k707 } } };
+        PollVgnClient(ctx);
+        assert(ctx.out.size() == 1 && ctx.out[0].key == L"aula:3554:FA09" && ctx.out[0].name == L"Redragon K707");
+        assert(ctx.out[0].percent == 63 && ctx.out[0].via == L"USB cable");
+
+        // Another keyboard with the same id keeps its own entry, and its model is not asked again.
+        PollContext ctx2;
+        ctx2.colls = { Collection(0x258A, 0x010C, L"other", 0xFF00, 1, 520, true) };
+        reports = { { L"other", { battery, other, other, other } } };
+        PollVgnClient(ctx2);
+        assert(ctx2.out.size() == 1 && ctx2.out[0].key.rfind(L"vgn:258A:010C:", 0) == 0);
+        PollContext ctx3;
+        ctx3.colls = ctx2.colls;
+        reports = { { L"other", { battery, k707 } } };
+        PollVgnClient(ctx3);
+        assert(ctx3.out.size() == 1 && ctx3.out[0].key.rfind(L"vgn:", 0) == 0 && reports[L"other"].size() == 1);
+    }
+
     // ---- V98Pro V4 8K 2.4G dongle (ByKeyboard) ---------------------------------------------
     {
         PollContext ctx;

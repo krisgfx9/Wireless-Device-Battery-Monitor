@@ -159,6 +159,16 @@ size_t BuildBeiyingFeatureRequest(uint8_t* out, size_t cap, uint8_t cmd) {
     return 520;
 }
 
+size_t BuildBeiyingModelRequest(uint8_t* out, size_t cap) {
+    if (!out || cap < 520) return 0;
+    memset(out, 0, 520);
+    out[0] = 130;
+    out[1] = 0x01;
+    out[3] = 0x01;
+    out[5] = 0x06;
+    return 520;
+}
+
 size_t BuildBeiyingOutputRequest(uint8_t* out, size_t cap, uint8_t cmd, uint8_t sub, uint8_t reportId) {
     // 19-byte frame for the 2.4 GHz dongle channel, closed by (reportId + sum) & 0xFF.
     if (!out || cap < 19) return 0;
@@ -336,6 +346,13 @@ Reading DecodeBeiyingFeature(const uint8_t* reply, size_t size, uint8_t /*report
     r.answered = true;
     r.percent = level;
     return r;
+}
+
+bool IsRedragonK707(const uint8_t* reply, size_t size) {
+    static const uint8_t ids[] = { 6 };
+    static const uint8_t kModel[] = { 0x03, 0x00, 0x00, 0x00, 0x01, 0x62 };
+    size_t off = StartsWithReportId(reply, size, ids, sizeof(ids)) ? 1 : 0;
+    return reply && size >= off + 13 && memcmp(reply + off + 7, kModel, sizeof(kModel)) == 0;
 }
 
 Reading DecodeBeiyingOutput(const uint8_t* reply, size_t size, uint8_t /*reportId*/) {
