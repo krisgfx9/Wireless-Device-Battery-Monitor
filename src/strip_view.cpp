@@ -295,6 +295,8 @@ std::unique_ptr<Canvas> PixelStrip(const std::vector<const WidgetItem*>& shown, 
     if (look.plate) cv->Box(0, vertical ? 0 : 2, cv->w / k, vertical ? along : across - 4, 9, t.bar);
     for (size_t i = 0; i < list.size(); ++i) {
         gear::State& s = g_scenes[Key(*list[i])];
+        // The strip timer advances only the clock and may be off. Use the latest reading on every draw.
+        s.level = cfg[i].v;
         if (look.hover >= 0) s.hot = i < shown.size() && (int)i == look.hover;
         spots[i].y += top;
         gear::Draw(*cv, spots[i].x, spots[i].y, scale, cfg[i], s);
@@ -556,7 +558,9 @@ std::unique_ptr<Canvas> PixelCard(const WidgetItem* it, const std::wstring& mess
     c.titleSize = size;
     auto cv = std::make_unique<Canvas>((int)(c.w * look.scale + 0.5f), (int)(c.h * look.scale + 0.5f), look.scale);
     cv->Clear(0);
-    gear::Draw(*cv, 0, 0, 1, c, g_scenes[name]);
+    gear::State& s = g_scenes[name];
+    s.level = c.v;
+    gear::Draw(*cv, 0, 0, 1, c, s);
     body = { 0, 0, cv->w, cv->h };
     return cv;
 }
