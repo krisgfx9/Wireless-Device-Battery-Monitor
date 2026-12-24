@@ -166,6 +166,30 @@ int main() {
         assert(r.answered && r.percent == 45);
     }
 
+    // ---- Beiying feature, request echoed (Redragon K707 on its cable): level at +7 -----------
+    {
+        // Captured: [06] 87 00 00 01 00 02 00 [3F] [10] -- the request, then level 63 and the cable state.
+        std::vector<std::uint8_t> reply = Pad({ 0x06, 0x87, 0x00, 0x00, 0x01, 0x00, 0x02, 0x00, 0x3F, 0x10 }, 521);
+        Reading r = DecodeBeiyingFeature(reply.data(), reply.size(), 6);
+        assert(r.answered && r.percent == 63 && r.wired && r.charging && !r.full);
+        reply[9] = 0x11;  // the charge has ended
+        r = DecodeBeiyingFeature(reply.data(), reply.size(), 6);
+        assert(r.answered && r.wired && !r.charging && r.full);
+    }
+
+    // ---- Beiying feature, GetModel(130): the Redragon K707 on its cable -------------------
+    {
+        std::uint8_t req[520];
+        assert(BuildBeiyingModelRequest(req, sizeof(req)) == 520);
+        assert(req[0] == 130 && req[1] == 0x01 && req[2] == 0 && req[3] == 0x01 && req[4] == 0 && req[5] == 0x06);
+        std::vector<std::uint8_t> reply = Pad({ 0x06, 0x82, 0x01, 0x00, 0x01, 0x00, 0x06, 0x00, 0x03, 0x00, 0x00, 0x00, 0x01,
+                                                0x62 }, 520);
+        assert(IsRedragonK707(reply.data(), reply.size()));
+        reply[13] = 0x63;  // another model
+        assert(!IsRedragonK707(reply.data(), reply.size()));
+        assert(!IsRedragonK707(reply.data(), 10));
+    }
+
     // ---- Beiying output (dongle): 19-byte frame, level at +4 ------------------------------
     {
         std::vector<std::uint8_t> reply(19, 0);

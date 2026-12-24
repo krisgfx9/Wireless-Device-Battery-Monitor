@@ -22,6 +22,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <map>
 
 namespace {
 
@@ -147,6 +148,29 @@ bool QueryFeature(HidDev& d, const DeviceEntry& e, Reading& out, int timeoutMs) 
     return false;
 }
 
+// A Redragon K707 answers on its cable with the generic id 258A:010C. GetModel(130) tells it apart, so it can be
+// listed under the key of its 3554:FA09 receiver entry (aula.cpp): one keyboard whichever way it is connected,
+// instead of a cable entry next to a receiver entry. The answer is kept per HID path, so it is asked once per
+// plug-in, not on every poll.
+bool IsK707Cable(HidDev& d, const HidColl& c, const DeviceEntry& e) {
+    static std::map<std::wstring, bool> known;
+    auto found = known.find(c.path);
+    if (found != known.end()) return found->second;
+    uint8_t body[520] = {};
+    size_t len = Vgn::BuildBeiyingModelRequest(body, sizeof(body));
+    if (!len || !d.SetFeature(WithReportId(WireReportId(e), body, len))) return false;
+    Sleep(100);
+    bool k707 = false;
+    for (int attempt = 0; attempt < 3 && !k707; attempt++) {  // the first read can still hold the battery reply
+        std::vector<BYTE> r;
+        if (!d.GetFeature(WireReportId(e), r)) return false;
+        k707 = Vgn::IsRedragonK707(r.data(), r.size());
+        if (!k707) Sleep(60);
+    }
+    known[c.path] = k707;
+    return k707;
+}
+
 // The Neon75 family parks device replies in the receiver until they are fetched with 0xF7 (read
 // the queue status, whose byte 1 is the receiver's own view of the level) and 0xFC (take the
 // device payload). Both are read-only; without them a 2.4 GHz keyboard never answers.
@@ -252,10 +276,15 @@ void PollVgnClient(PollContext& ctx) {
             s.key = std::wstring(L"vgn:") + Hex4(vid) + L":" + Hex4(pid) + L":"
                     + Vgn::FamilyKey(e->family);
             s.name = KindName(*e, HidProduct(*c));
+            if (vid == 0x258A && pid == 0x010C && feature && IsK707Cable(d, *c, *e)) {
+                s.key = L"aula:3554:FA09";
+                s.name = L"Redragon K707";
+            }
             s.kind = KindOf(*e);
             s.via = e->receiver ? L"2.4 GHz receiver" : (r.wired ? L"USB cable" : L"USB");
             s.percent = r.percent;
             s.charging = r.charging;
+            s.full = r.full;
             s.millivolts = r.millivolts;
             // VGN devices only refresh their level every few seconds; keep the last value across
             // the 60 s poll when the device naps.

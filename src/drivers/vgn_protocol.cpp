@@ -159,6 +159,16 @@ size_t BuildBeiyingFeatureRequest(uint8_t* out, size_t cap, uint8_t cmd) {
     return 520;
 }
 
+size_t BuildBeiyingModelRequest(uint8_t* out, size_t cap) {
+    if (!out || cap < 520) return 0;
+    memset(out, 0, 520);
+    out[0] = 130;
+    out[1] = 0x01;
+    out[3] = 0x01;
+    out[5] = 0x06;
+    return 520;
+}
+
 size_t BuildBeiyingOutputRequest(uint8_t* out, size_t cap, uint8_t cmd, uint8_t sub, uint8_t reportId) {
     // 19-byte frame for the 2.4 GHz dongle channel, closed by (reportId + sum) & 0xFF.
     if (!out || cap < 19) return 0;
@@ -317,12 +327,32 @@ Reading DecodeBeiyingFeature(const uint8_t* reply, size_t size, uint8_t /*report
     static const uint8_t ids[] = { 6, 9 };
     size_t off = StartsWithReportId(reply, size, ids, sizeof(ids)) ? 1 : 0;
     if (!reply || size < off + 9) return r;
-    // A feature report has no command echo at [0]: the level is simply at +8.
+    // Some keyboards with the id 258A:010C (a Redragon K707 on its cable) echo the 7-byte GetBattery(135) request
+    // first and put [level][state] after it: the level at +7, then 0x10 while it charges on the cable and 0x11
+    // once the charge has ended. Read at +8, that state byte showed as a constant 16%.
+    if (reply[off] == 135) {
+        int level = reply[off + 7];
+        if (!Plausible(level)) return r;
+        r.answered = true;
+        r.percent = level;
+        r.wired = (reply[off + 8] & 0x10) != 0;
+        r.charging = reply[off + 8] == 0x10;
+        r.full = reply[off + 8] == 0x11;
+        return r;
+    }
+    // The V87Pro has no command echo at [0]: the level is simply at +8.
     int level = reply[off + 8];
     if (!Plausible(level)) return r;
     r.answered = true;
     r.percent = level;
     return r;
+}
+
+bool IsRedragonK707(const uint8_t* reply, size_t size) {
+    static const uint8_t ids[] = { 6 };
+    static const uint8_t kModel[] = { 0x03, 0x00, 0x00, 0x00, 0x01, 0x62 };
+    size_t off = StartsWithReportId(reply, size, ids, sizeof(ids)) ? 1 : 0;
+    return reply && size >= off + 13 && memcmp(reply + off + 7, kModel, sizeof(kModel)) == 0;
 }
 
 Reading DecodeBeiyingOutput(const uint8_t* reply, size_t size, uint8_t /*reportId*/) {
