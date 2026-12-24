@@ -21,6 +21,41 @@ std::vector<BYTE> Reply(BYTE source, unsigned value, BYTE status = 0) {
     return r;
 }
 
+// Slipstream v2 receiver 2B1B with a Vanguard 96 Wireless; replies as recorded on hardware.
+bool v2Session[8] = {}, v2GreetingWorks = true;
+unsigned v2Bits = 0x02, v2Charge = 2;
+int v2Greetings = 0;
+bool V2Write(const std::vector<BYTE>& d) {
+    assert(d.size() >= 6 && d[0] == 0 && d[1] <= 7 && d[2] == 1 && d[3] == 1);
+    BYTE target = d[1];
+    std::vector<BYTE> r(64, 0);
+    r[0] = target; r[2] = 1; r[3] = d[4];
+    if (d[4] == 0x1B) {
+        assert(d.size() == 10 && d[5] == 0x01);
+        ++v2Greetings;
+        if (v2GreetingWorks) { v2Session[target] = true; std::copy(d.begin() + 6, d.end(), r.begin() + 5); }
+        else if (target) r[1] = 0x0F; else r[4] = 0x03;
+    } else {
+        assert(d.size() == 6 && d[4] == 0x02);  // GET; never SET (01) or a mode change
+        if (!v2Session[target]) { if (target) r[1] = 0x0F; else r[4] = 0x03; }
+        else {
+            unsigned v = d[5] == 0x36 ? v2Bits : d[5] == 0x0F ? 0x0370 : d[5] == 0x10 ? v2Charge : d[5] == 0x12 ? 0x2B0F : 0;
+            r[5] = (BYTE)v; r[6] = (BYTE)(v >> 8);
+        }
+    }
+    replies.push_back(r);
+    return true;
+}
+PollContext PollV2() {
+    HidColl c;
+    c.vid = 0x1B1C; c.pid = 0x2B1B; c.iface = 1;
+    c.caps.UsagePage = 0xFF42; c.caps.Usage = 1;
+    c.caps.InputReportByteLength = c.caps.OutputReportByteLength = 65;
+    HidColl events = c;  // interface 2 only sends events
+    events.iface = 2; events.caps.Usage = 2; events.caps.OutputReportByteLength = 0;
+    PollContext ctx; ctx.colls = {events, c}; PollCorsair(ctx); return ctx;
+}
+
 PollContext Poll() {
     HidColl c;
     c.vid = 0x1B1C; c.pid = receiverPid; c.iface = 4;
@@ -34,6 +69,7 @@ bool HidDev::Open(const HidColl& c) { ++opens; c_ = c; return true; }
 void HidDev::Close() {}
 void HidDev::Flush() { replies.clear(); }
 bool HidDev::Write(const std::vector<BYTE>& data, int) {
+    if (c_.pid == 0x2B1B) return V2Write(data);
     if (data.size() == 5) {
         assert(data[0] == 0 && data[1] == 2 && data[3] == 2);
         return false;  // unnumbered collection trying legacy framing first
@@ -142,5 +178,19 @@ int main() {
         receiverPid = 0x0A97; product = L"CORSAIR HS80 MAX WIRELESS Gaming Receiver";
         collectionKind = DeviceKind::Other; childBits = -1; childPid = 0x0A96; slots = 1;
     }
+    // Without a session the receiver and the keyboard refuse; one greeting each, then the battery is read.
+    auto v2 = PollV2();
+    assert(v2.out.size() == 1 && v2.out[0].percent == 88 && !v2.out[0].charging);
+    assert(v2.out[0].name == L"Corsair Vanguard 96 Wireless" && v2.out[0].kind == DeviceKind::Keyboard);
+    assert(v2.out[0].key == L"corsair:2B1B:1" && v2Greetings == 2);
+    v2Charge = 1;
+    v2 = PollV2();
+    assert(v2.out.size() == 1 && v2.out[0].charging && v2Greetings == 2);  // the session is still open
+    v2Bits = 0;  // no child connected: the receiver is claimed, nothing is shown
+    v2 = PollV2();
+    assert(v2.out.empty() && v2.IsClaimed(0x1B1C, 0x2B1B));
+    v2Bits = 0x02; v2GreetingWorks = false; v2Session[1] = false; v2Greetings = 0;
+    v2 = PollV2();
+    assert(v2.out.empty() && v2Greetings == 1);  // a refused greeting is not repeated within a poll
     std::puts("Corsair Bragi driver tests passed");
 }
