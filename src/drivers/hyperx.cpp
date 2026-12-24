@@ -377,7 +377,7 @@ bool QueryStinger2(const HidColl& c, DeviceStatus& s) {
     std::vector<BYTE> r;
     if (!q(0x01, r)) return false;
     s = Base(c.pid, L"HyperX Cloud Stinger 2 Wireless");
-    s.connected = r[4] == 0x01;
+    s.connected = r[4] == 0x01 || r[4] == 0x04;  // 04: seen on hardware; nogenuity lists "1 or 4 = on"
     if (!s.connected) return true;
     if (q(0x02, r) && r[7] <= 100) s.percent = r[7];
     if (s.percent >= 0 && q(0x03, r)) {
