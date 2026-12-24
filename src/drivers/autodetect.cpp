@@ -52,6 +52,13 @@
 #include <ctime>
 #include <set>
 #include <vector>
+#ifndef _WIN32
+#include <cerrno>
+#include <cstdlib>
+#include <fstream>
+#include <sstream>
+#include <sys/stat.h>
+#endif
 
 namespace {
 
@@ -338,6 +345,7 @@ const std::vector<FamilySpec> kFamilies = {
     { L"ATK Holtek", "holtek", DeviceKind::Mouse, IsHoltekLayout, ReadHoltek, nullptr },
 };
 
+#ifdef _WIN32
 std::wstring MemoryPath() {
     wchar_t appdata[MAX_PATH] = {};
     DWORD length = GetEnvironmentVariableW(L"LOCALAPPDATA", appdata, MAX_PATH);
@@ -371,6 +379,62 @@ void SaveMemory(autodetect::Memory& memory) {
     CloseHandle(file);
     memory.Saved();
 }
+#else
+void CreateDirRecursive(const std::string& dir) {
+    if (dir.empty()) return;
+    for (size_t i = 1; i < dir.size(); ++i) {
+        if (dir[i] == '/') {
+            ::mkdir(dir.substr(0, i).c_str(), 0755);
+        }
+    }
+    ::mkdir(dir.c_str(), 0755);
+}
+
+std::string MemoryPath() {
+    std::string base;
+    if (const char* local = std::getenv("LOCALAPPDATA"); local && *local) {
+        base = local;
+    } else {
+#ifdef __APPLE__
+        if (const char* home = std::getenv("HOME"); home && *home)
+            base = std::string(home) + "/Library/Application Support";
+#else
+        if (const char* xdg = std::getenv("XDG_DATA_HOME"); xdg && *xdg)
+            base = xdg;
+        else if (const char* home = std::getenv("HOME"); home && *home)
+            base = std::string(home) + "/.local/share";
+#endif
+    }
+    if (base.empty()) return {};
+    while (base.size() > 1 && base.back() == '/') base.pop_back();
+    std::string folder = base + "/WirelessBattery";
+    CreateDirRecursive(folder);
+    return folder + "/autodetect2.tsv";
+}
+
+void LoadMemory(autodetect::Memory& memory) {
+    std::string path = MemoryPath();
+    if (path.empty()) return;
+    std::ifstream file(path, std::ios::binary);
+    if (!file.is_open()) return;
+    std::ostringstream ss;
+    ss << file.rdbuf();
+    memory.Parse(ss.str());
+}
+
+void SaveMemory(autodetect::Memory& memory) {
+    std::string path = MemoryPath();
+    if (path.empty()) return;
+    size_t slash = path.rfind('/');
+    if (slash != std::string::npos) CreateDirRecursive(path.substr(0, slash));
+    std::ofstream file(path, std::ios::binary | std::ios::trunc);
+    if (!file.is_open()) return;
+    const std::string text = memory.Serialize();
+    file.write(text.data(), (std::streamsize)text.size());
+    file.flush();
+    if (file.good()) memory.Saved();
+}
+#endif
 
 std::atomic<bool> g_autoDetectEnabled{ false };
 

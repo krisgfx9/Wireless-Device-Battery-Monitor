@@ -16,9 +16,11 @@
 #include "drivers.h"
 #include "sony_inzone_protocol.h"
 
+#ifdef _WIN32
 #include <setupapi.h>
 #include <initguid.h>
 #include <devguid.h>
+#endif
 
 #include <algorithm>
 #include <cwctype>
@@ -85,6 +87,7 @@ void SetHeadsetBattery(DeviceStatus& s, const std::vector<BYTE>& p) {
     s.charging = p[0] != 0;
 }
 
+#ifdef _WIN32
 // COM port names of the first-generation H9 / H7 dongle (054C:0E53, interface 06).
 std::vector<std::wstring> FindSerialDongles() {
     std::vector<std::wstring> out;
@@ -160,8 +163,15 @@ bool GetSerialBattery(const std::wstring& port, std::vector<BYTE>& payload) {
     CloseHandle(h);
     return found;
 }
+#endif
 
 }  // namespace
+
+#ifdef __APPLE__
+// Overridden by src/macos/serial_macos.mm in the macOS app; weak fallback keeps standalone
+// unit/protocol tests linking sony_inzone.cpp without serial_macos.mm clean.
+__attribute__((weak)) void PollSonyInzoneSerial(PollContext&) {}
+#endif
 
 void PollSonyInzone(PollContext& ctx) {
     // minPayload: headsets reply [charging][percent];
@@ -220,6 +230,7 @@ void PollSonyInzone(PollContext& ctx) {
 
     // First-generation H9 / H7: same packets over the dongle's serial port. Both headsets share the
     // dongle id and the windows device name ("INZONE H9 / INZONE H7"), so the name covers both.
+#ifdef _WIN32
     if (!ctx.IsClaimed(0x054C, 0x0E53)) {
         for (const std::wstring& port : FindSerialDongles()) {
             std::vector<BYTE> p;
@@ -236,4 +247,9 @@ void PollSonyInzone(PollContext& ctx) {
             break;
         }
     }
+#elif defined(__APPLE__)
+    if (!ctx.IsClaimed(0x054C, 0x0E53)) {
+        PollSonyInzoneSerial(ctx);
+    }
+#endif
 }

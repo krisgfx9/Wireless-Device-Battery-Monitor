@@ -1,7 +1,18 @@
 #include "battery_intelligence.h"
 #include "i18n.h"
 
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include "platform_compat.h"
+#include <atomic>
+#include <cerrno>
+#include <cstdint>
+#include <cstdlib>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 #include <algorithm>
 #include <cmath>
 #include <ctime>
@@ -14,23 +25,114 @@ namespace {
 bool g_demo = false;
 SRWLOCK g_lock = SRWLOCK_INIT;
 
+#ifndef _WIN32
+void EnsureDirRecursive(const std::string& dir) {
+    if (dir.empty()) return;
+    std::string cur;
+    size_t pos = 0;
+    if (dir[0] == '/') {
+        cur = "/";
+        pos = 1;
+    }
+    while (pos < dir.size()) {
+        size_t slash = dir.find('/', pos);
+        std::string part = slash == std::string::npos ? dir.substr(pos) : dir.substr(pos, slash - pos);
+        if (!part.empty()) {
+            if (!cur.empty() && cur.back() != '/') cur += '/';
+            cur += part;
+            ::mkdir(cur.c_str(), 0755);
+        }
+        if (slash == std::string::npos) break;
+        pos = slash + 1;
+    }
+}
+
+std::string AppDataFolder() {
+    std::string base;
+    if (const char* localAppData = std::getenv("LOCALAPPDATA"); localAppData && *localAppData) {
+        base = localAppData;
+    }
+#ifdef __APPLE__
+    else if (const char* home = std::getenv("HOME"); home && *home) {
+        base = std::string(home);
+        while (base.size() > 1 && base.back() == '/') base.pop_back();
+        base += "/Library/Application Support";
+    }
+#else
+    else if (const char* xdg = std::getenv("XDG_DATA_HOME"); xdg && *xdg) {
+        base = xdg;
+    } else if (const char* home = std::getenv("HOME"); home && *home) {
+        base = std::string(home);
+        while (base.size() > 1 && base.back() == '/') base.pop_back();
+        base += "/.local/share";
+    }
+#endif
+    if (base.empty()) return {};
+    while (base.size() > 1 && base.back() == '/') base.pop_back();
+    std::string folder = (base == "/") ? "/WirelessBattery" : (base + "/WirelessBattery");
+    EnsureDirRecursive(folder);
+    return folder;
+}
+
+bool WriteFileAtomicUtf8(const std::string& utf8Path, const std::string& content) {
+    static std::atomic<uint64_t> tmpSeq{ 0 };
+    const uint64_t seq = tmpSeq.fetch_add(1, std::memory_order_relaxed);
+    std::string tmp = utf8Path + ".tmp." + std::to_string(::getpid()) + "." + std::to_string(seq);
+    int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0644);
+    if (fd < 0) return false;
+    size_t offset = 0;
+    bool ok = true;
+    while (offset < content.size()) {
+        ssize_t n = ::write(fd, content.data() + offset, content.size() - offset);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            ok = false;
+            break;
+        }
+        if (n == 0) {
+            ok = false;
+            break;
+        }
+        offset += static_cast<size_t>(n);
+    }
+    if (::close(fd) != 0) ok = false;
+    if (!ok || ::rename(tmp.c_str(), utf8Path.c_str()) != 0) {
+        ::unlink(tmp.c_str());
+        return false;
+    }
+    return true;
+}
+#endif
+
 // File paths
 std::wstring ChargingHistoryPath() {
+#ifdef _WIN32
     wchar_t appdata[MAX_PATH] = {};
     DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", appdata, MAX_PATH);
     if (!n || n >= MAX_PATH) return {};
     std::wstring folder = std::wstring(appdata) + L"\\WirelessBattery";
     CreateDirectoryW(folder.c_str(), nullptr);
     return folder + L"\\charging_history.tsv";
+#else
+    std::string folder = AppDataFolder();
+    if (folder.empty()) return {};
+    return Utf8ToWide(folder + "/charging_history.tsv");
+#endif
 }
 
 std::wstring BatteryHealthPath() {
+#ifdef _WIN32
     wchar_t appdata[MAX_PATH] = {};
     DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", appdata, MAX_PATH);
     if (!n || n >= MAX_PATH) return {};
     std::wstring folder = std::wstring(appdata) + L"\\WirelessBattery";
     CreateDirectoryW(folder.c_str(), nullptr);
     return folder + L"\\battery_health.tsv";
+#else
+    std::string folder = AppDataFolder();
+    if (folder.empty()) return {};
+    return Utf8ToWide(folder + "/battery_health.tsv");
+#endif
 }
 
 // Active in-progress charging session tracking
@@ -104,12 +206,16 @@ void SaveChargingHistoryDisk() {
                    std::to_string(s.durationMinutes) + "\t" +
                    (s.completed ? "1\n" : "0\n");
     }
+#ifdef _WIN32
     HANDLE f = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (f != INVALID_HANDLE_VALUE) {
         DWORD written = 0;
         WriteFile(f, content.data(), static_cast<DWORD>(content.size()), &written, nullptr);
         CloseHandle(f);
     }
+#else
+    WriteFileAtomicUtf8(WideToUtf8(path), content);
+#endif
 }
 
 void LoadChargingHistoryDisk() {
@@ -117,6 +223,8 @@ void LoadChargingHistoryDisk() {
     g_chargingSessions.clear();
     std::wstring path = ChargingHistoryPath();
     if (path.empty()) return;
+    std::string data;
+#ifdef _WIN32
     HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (f == INVALID_HANDLE_VALUE) return;
     LARGE_INTEGER sz{};
@@ -124,10 +232,19 @@ void LoadChargingHistoryDisk() {
         CloseHandle(f);
         return;
     }
-    std::string data(static_cast<size_t>(sz.QuadPart), '\0');
+    data.resize(static_cast<size_t>(sz.QuadPart), '\0');
     DWORD got = 0;
     ReadFile(f, &data[0], static_cast<DWORD>(data.size()), &got, nullptr);
     CloseHandle(f);
+#else
+    std::ifstream in(WideToUtf8(path), std::ios::binary | std::ios::ate);
+    if (!in.is_open()) return;
+    std::streamsize sz = in.tellg();
+    if (sz <= 0 || sz > 2 * 1024 * 1024) return;
+    in.seekg(0, std::ios::beg);
+    data.resize(static_cast<size_t>(sz), '\0');
+    if (!in.read(&data[0], sz)) return;
+#endif
 
     std::stringstream ss(data);
     std::string line;
@@ -178,12 +295,16 @@ void SaveHealthDisk() {
                        std::to_string(h.fullMwh) + "\n";
         }
     }
+#ifdef _WIN32
     HANDLE f = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (f != INVALID_HANDLE_VALUE) {
         DWORD written = 0;
         WriteFile(f, content.data(), static_cast<DWORD>(content.size()), &written, nullptr);
         CloseHandle(f);
     }
+#else
+    WriteFileAtomicUtf8(WideToUtf8(path), content);
+#endif
 }
 
 void LoadHealthDisk() {
@@ -191,6 +312,8 @@ void LoadHealthDisk() {
     g_healthHistory.clear();
     std::wstring path = BatteryHealthPath();
     if (path.empty()) return;
+    std::string data;
+#ifdef _WIN32
     HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (f == INVALID_HANDLE_VALUE) return;
     LARGE_INTEGER sz{};
@@ -198,10 +321,19 @@ void LoadHealthDisk() {
         CloseHandle(f);
         return;
     }
-    std::string data(static_cast<size_t>(sz.QuadPart), '\0');
+    data.resize(static_cast<size_t>(sz.QuadPart), '\0');
     DWORD got = 0;
     ReadFile(f, &data[0], static_cast<DWORD>(data.size()), &got, nullptr);
     CloseHandle(f);
+#else
+    std::ifstream in(WideToUtf8(path), std::ios::binary | std::ios::ate);
+    if (!in.is_open()) return;
+    std::streamsize sz = in.tellg();
+    if (sz <= 0 || sz > 2 * 1024 * 1024) return;
+    in.seekg(0, std::ios::beg);
+    data.resize(static_cast<size_t>(sz), '\0');
+    if (!in.read(&data[0], sz)) return;
+#endif
 
     std::stringstream ss(data);
     std::string line;

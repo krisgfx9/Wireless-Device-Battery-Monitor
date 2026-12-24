@@ -49,18 +49,31 @@ inline void PlatSleep(unsigned long ms) { Sleep(ms); }
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <climits>
+#include <mach-o/dyld.h>
+#ifdef __OBJC__
+#include <objc/objc.h>
+#endif
+#endif
 
 // Types used by the shared drivers that originally came from <windows.h>.
 using BYTE = unsigned char;
 using USHORT = unsigned short;
 using SHORT = short;
+#ifdef __APPLE__
+using ULONG = unsigned int;  // matches UInt32 in CoreFoundation/CFPlugInCOM.h
+#else
 using ULONG = unsigned long;
+#endif
 using LONG = long;
 using UINT = unsigned int;
 using DWORD = unsigned long;
 using ULONGLONG = unsigned long long;
 using LONGLONG = long long;
+#if !(defined(__APPLE__) && defined(__OBJC__))
 using BOOL = int;
+#endif
 using LPVOID = void*;
 using HANDLE = void*;
 
@@ -165,6 +178,20 @@ inline int MultiByteToWideChar(UINT, DWORD, const char* src, int srcLen, wchar_t
 
 inline DWORD GetModuleFileNameW(HANDLE, wchar_t* buf, DWORD size) {
     if (!buf || size == 0) return 0;
+#ifdef __APPLE__
+    uint32_t rawSize = 4096;
+    std::string raw(rawSize, '\0');
+    if (_NSGetExecutablePath(raw.data(), &rawSize) != 0) {
+        raw.resize(rawSize);
+        if (_NSGetExecutablePath(raw.data(), &rawSize) != 0) {
+            buf[0] = L'\0';
+            return 0;
+        }
+    }
+    char resolved[PATH_MAX] = {};
+    const char* p = ::realpath(raw.c_str(), resolved) ? resolved : raw.c_str();
+    std::wstring w = Utf8ToWide(p);
+#else
     char path[4096] = {};
     ssize_t len = ::readlink("/proc/self/exe", path, sizeof(path) - 1);
     if (len <= 0) {
@@ -173,6 +200,7 @@ inline DWORD GetModuleFileNameW(HANDLE, wchar_t* buf, DWORD size) {
     }
     path[len] = '\0';
     std::wstring w = Utf8ToWide(path);
+#endif
     DWORD copyLen = w.size() < (size_t)(size - 1) ? (DWORD)w.size() : (size - 1);
     memcpy(buf, w.data(), copyLen * sizeof(wchar_t));
     buf[copyLen] = L'\0';
@@ -277,6 +305,7 @@ inline BOOL SetHandleInformation(HANDLE h, DWORD, DWORD) {
     return TRUE;
 }
 
+#ifdef __linux__
 inline BOOL CreateProcessW(const wchar_t*, wchar_t* cmdLine, SECURITY_ATTRIBUTES*, SECURITY_ATTRIBUTES*,
                            BOOL, DWORD, LPVOID, const wchar_t*, STARTUPINFOW* si, PROCESS_INFORMATION* pi) {
     if (!cmdLine || !si || !pi) return FALSE;
@@ -299,6 +328,7 @@ inline BOOL CreateProcessW(const wchar_t*, wchar_t* cmdLine, SECURITY_ATTRIBUTES
     pi->dwThreadId = 0;
     return TRUE;
 }
+#endif
 
 inline BOOL PeekNamedPipe(HANDLE h, LPVOID, DWORD, DWORD*, DWORD* avail, DWORD*) {
     int fd = PlatHandleToFd(h);

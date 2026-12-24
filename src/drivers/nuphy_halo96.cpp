@@ -5,6 +5,13 @@
 
 #include <map>
 #include <memory>
+#ifndef _WIN32
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
+#endif
 
 namespace {
 
@@ -15,19 +22,43 @@ constexpr ULONGLONG kSampleLifetimeMs = 35000;  // Firmware sends a frame about 
 class Receiver {
 public:
     explicit Receiver(const HidColl& collection) : collection_(collection) {
+#ifdef _WIN32
         if (stop_) thread_ = CreateThread(nullptr, 0, Listen, this, 0, nullptr);
+#else
+        try {
+            thread_ = std::thread([this] { ReadReports(); });
+            running_ = thread_.joinable();
+        } catch (...) {
+            running_ = false;
+        }
+#endif
     }
 
     ~Receiver() {
+#ifdef _WIN32
         if (thread_) {
             SetEvent(stop_);
             WaitForSingleObject(thread_, INFINITE);
             CloseHandle(thread_);
         }
         if (stop_) CloseHandle(stop_);
+#else
+        {
+            std::lock_guard<std::mutex> lk(stopMu_);
+            stop_ = true;
+        }
+        stopCv_.notify_all();
+        if (thread_.joinable()) thread_.join();
+#endif
     }
 
-    bool Running() const { return thread_ != nullptr; }
+    bool Running() const {
+#ifdef _WIN32
+        return thread_ != nullptr;
+#else
+        return running_.load();
+#endif
+    }
 
     nuphy::BatterySample Sample() {
         AcquireSRWLockShared(&lock_);
@@ -37,10 +68,19 @@ public:
     }
 
 private:
+#ifdef _WIN32
     static DWORD WINAPI Listen(LPVOID arg) {
         static_cast<Receiver*>(arg)->ReadReports();
         return 0;
     }
+    bool WaitStop(DWORD ms) { return WaitForSingleObject(stop_, ms) != WAIT_TIMEOUT; }
+#else
+    bool WaitStop(DWORD ms) {
+        if (ms == 0) return stop_.load();
+        std::unique_lock<std::mutex> lk(stopMu_);
+        return stopCv_.wait_for(lk, std::chrono::milliseconds(ms), [this] { return stop_.load(); });
+    }
+#endif
 
     void UpdateSample(nuphy::BatterySample sample, ULONGLONG now) {
         AcquireSRWLockExclusive(&lock_);
@@ -53,9 +93,9 @@ private:
         HidDev device;
         nuphy::BatteryFrame frame;
         std::vector<BYTE> report;
-        while (WaitForSingleObject(stop_, 0) == WAIT_TIMEOUT) {
+        while (!WaitStop(0)) {
             if (!device.ok() && !device.OpenReadOnly(collection_)) {
-                if (WaitForSingleObject(stop_, kReadTimeoutMs) != WAIT_TIMEOUT) break;
+                if (WaitStop(kReadTimeoutMs)) break;
                 continue;
             }
 
@@ -69,7 +109,7 @@ private:
                     device.Close();
                     frame = {};
                     UpdateSample({}, now);
-                    if (WaitForSingleObject(stop_, kReadTimeoutMs) != WAIT_TIMEOUT) break;
+                    if (WaitStop(kReadTimeoutMs)) break;
                 }
                 continue;
             }
@@ -79,8 +119,16 @@ private:
     }
 
     HidColl collection_;
+#ifdef _WIN32
     HANDLE stop_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     HANDLE thread_ = nullptr;
+#else
+    std::atomic<bool> stop_{ false };
+    std::atomic<bool> running_{ false };
+    std::mutex stopMu_;
+    std::condition_variable stopCv_;
+    std::thread thread_;
+#endif
     SRWLOCK lock_ = SRWLOCK_INIT;
     nuphy::BatterySample sample_;
     ULONGLONG receivedMs_ = 0;
