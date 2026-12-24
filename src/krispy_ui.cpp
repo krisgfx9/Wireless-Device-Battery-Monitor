@@ -781,7 +781,108 @@ void Canvas::Icon(const char* name, float x, float y, float size, Col c, float s
     Cover(P(x), P(y), s, s, found->mask, c);
 }
 
-void Canvas::Bolt(float x, float y, float size, Col c) { Icon("bolt", x, y, size, c); }
+void Canvas::Cable(const char* device, float x, float y, float size, const Tok& t, bool full, float above, float under, float ring,
+                   const std::function<void(Canvas&)>& icon) {
+    if (!px) return;
+    const float save = mirror;
+    if (mirror > 0) x = mirror - x - size;
+    const int s = std::max(1, P(size)), X0 = P(x), Y0 = P(y);
+    Canvas alone(s, s, k);
+    if (!alone.px) return;
+    alone.Clear(0);
+    if (icon) icon(alone);
+    else alone.Icon(device, 0, 0, size, 0xFFFFFFFF);
+    std::uint32_t most = 1;
+    for (int i = 0; i < s * s; ++i) most = std::max(most, alone.px[i] >> 24);
+    const auto ink = [&](int i, int j) { return (float)(alone.px[(size_t)j * s + i] >> 24) / most; };
+    // How far the ink goes to the left and right in these rows, left of `to`, to parts of a pixel. A soft shadow is no ink.
+    const auto reach = [&](int to, int top, int bottom) {
+        Pt p{ (float)to, 0 };
+        float before = 0;
+        for (int i = 0; i < to; ++i) {
+            float here = 0;
+            for (int j = std::max(0, top); j <= bottom; ++j) here = std::max(here, ink(i, j));
+            if (here > 0.5f) p.x = std::min(p.x, i + 1 - here - before), p.y = i + here;
+            else if (before > 0.5f) p.y += here;
+            before = here;
+        }
+        return p;
+    };
+    // The outermost row with ink in these columns, seen from the top (-1) or the bottom (1); -1: none.
+    const auto outer = [&](int from, int to, int dir) {
+        for (int n = 0; n < s; ++n)
+            for (int i = std::max(0, from), j = dir < 0 ? n : s - 1 - n; i < std::min(s, to); ++i)
+                if (ink(i, j) > 0.5f) return j;
+        return -1;
+    };
+
+    const std::string n = device;
+    const bool buds = n == "buds" || n == "budL" || n == "budR";
+    const int dir = buds || n == "headset" || n == "budCase" || n == "phone" || n == "speaker" || n == "mic" ? 1 : -1;  // the port: below, else on top
+    const float u = k * std::max(1.0f, size / 20);  // one size for all small icons, larger on a large one
+    const auto whole = [&](float v) { return std::max(1, (int)(v * u + 0.5f)); };
+    const int line = whole(1), thick = std::max(3, whole(3.2f)), first = outer(0, s, -1), last = outer(0, s, 1);
+    const int over = std::min((int)std::floor(above * k), Y0), below = std::min((int)std::floor(under * k), h - Y0 - s);
+    if (first < 0) return;
+
+    // The middle of the port: of the icon; right of it on a keyboard; of a headset's left ear cup; of the stems of earbuds.
+    const Pt all = reach(s, 0, s - 1);
+    float mid = n == "keyboard" ? std::floor(all.x + (all.y - all.x) * 0.72f) + 0.5f : (all.x + all.y) / 2, stems = 0;
+    if (buds || n == "headset") {
+        Pt foot = reach(s, last - whole(2), last);
+        if (!buds || foot.y - foot.x > (all.y - all.x) * 0.6f) foot = reach(s / 2, last - whole(2), last);
+        else if (s - 1 - last + below >= whole(3)) stems = foot.y - foot.x;
+        mid = (foot.x + foot.y) / 2;
+    }
+    // The plug, in whole pixels around that middle. Earbuds stand on theirs.
+    const int twice = (int)std::lround(mid * 2);
+    int wide = stems > 0 ? (int)std::lround(stems + 3.5f * u) : thick, high = whole(3.8f);
+    if ((wide + twice) % 2) ++wide;
+    int left = (twice - wide) / 2, edge = stems > 0 ? last : outer(left, left + wide, dir);
+    if (edge < 0) edge = dir < 0 ? first : last;
+    // The lead: a quarter turn and a little on. Shorter where there is less room; from the side where there is none.
+    const auto radius = [&](float v) { return std::floor(v * u - line / 2.0f + 0.5f) + line / 2.0f; };
+    float bend = radius(2.5f);
+    const auto tight = [&] { return (dir < 0 ? over + edge : below + s - 1 - edge) < high + bend + line / 2.0f; };
+    if (stems > 0 || ring > 0 || tight()) high = whole(3), bend = radius(2);
+    const bool aside = ring <= 0 && tight(), flip = aside && mirror > 0;  // right to left: the text is on the other side
+    const float on = whole(aside ? 2.0f : 3.0f) + (line % 2) / 2.0f;
+
+    int top = dir < 0 ? edge - high : edge + 1;
+    Pt from, go{ 0, (float)dir }, turn{ dir < 0 || n == "budR" ? 1.0f : -1.0f, 0 };
+    float straight = 0;
+    if (aside) {
+        go = { -1, 0 }, turn = { 0, 1 };
+        if (stems > 0) {
+            straight = whole(5) - line / 2.0f;  // there is text right under it
+            if (flip) left = s - left - wide;
+        } else {  // near its port, but with the end of the lead above what is under the icon
+            const int at = std::min((int)std::lround(first + (last - first) * (dir < 0 ? 0.24f : 0.76f)), (int)(s + below - bend - on - line / 2.0f));
+            top = std::max(0, at - thick / 2), wide = high, high = thick, left = s / 2;
+            for (int j = top; j < std::min(s, top + high); ++j)
+                for (int i = 0; i < left; ++i)
+                    if (ink(flip ? s - 1 - i : i, j) > 0.5f) left = i;
+            left -= wide;
+        }
+        from = { (float)left, top + (high - line) / 2 + line / 2.0f };
+    } else {
+        from = { left + (wide - line + (turn.x > 0)) / 2 + line / 2.0f, (float)(dir < 0 ? top : top + high) };
+        const float dx = X0 + from.x - (x + size / 2) * k, dy = Y0 + from.y - (y + size / 2) * k;
+        if (ring > 0) straight = std::max(1.0f, std::sqrt(std::max(0.0f, ring * k * ring * k - dx * dx)) - dir * dy);
+    }
+    std::vector<Pt> lead{ from };
+    if (straight > 0) lead.push_back({ from.x + go.x * straight, from.y + go.y * straight });
+    for (int i = 1; i <= 9 && straight <= 0; ++i) {
+        const float a = std::min(i, 8) * 0.19634954f, f = bend * std::sin(a), g = bend * (1 - std::cos(a)) + (i > 8 ? on : 0);
+        lead.push_back({ from.x + go.x * f + turn.x * g, from.y + go.y * f + turn.y * g });
+    }
+    for (Pt& p : lead) p = { (X0 + (flip ? s - p.x : p.x)) / k, (Y0 + p.y) / k };
+    if (flip) left = s - left - wide;
+    mirror = 0;
+    Polyline(lead, line / k, t.sub);
+    Box((X0 + left) / k, (Y0 + top) / k, wide / k, high / k, 0.6f * u / k, full ? t.good : t.sky);
+    mirror = save;
+}
 
 void Canvas::Hicon(HICON icon, float x, float y, float size, float alpha) {
     if (!icon || !px) return;

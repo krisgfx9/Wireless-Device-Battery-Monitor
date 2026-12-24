@@ -320,9 +320,8 @@ protected:
             const kui::Col ink = d.low ? t().bad : d.faint ? t().off : t().fg;
             c.Icon(d.icon, x + 16, ry + 9, 16, ink);
             const float lw = c.Text(d.level, x + kList - 16, ry, 0, 34, 13, 700, ink, kui::Right);
-            float end = x + kList - 16 - lw;
-            if (d.charging) c.Bolt(end - 15, ry + 11, 12, t().sky), end -= 15;
-            c.Text(d.name, x + 41, ry, end - 8 - x - 41, 34, 13, 600, d.faint ? t().sub : t().fg);
+            if (d.charging || d.full) c.Cable(d.icon, x + 16, ry + 9, 16, t(), d.full, 0, 2);
+            c.Text(d.name, x + 41, ry, kList - 65 - lw, 34, 13, 600, d.faint ? t().sub : t().fg);
         }
         Within(0, 0);
         c.Unclip();
@@ -349,7 +348,7 @@ protected:
         float end = x + w;
         if (number) end -= c.Text(L"%", end, y + 9, 0, 34, 14, 700, t().sub, kui::Right) + 3;
         end -= c.Text(v, end, y, 0, 48, number ? 32.0f : 18.0f, 700, ink, kui::Right, kui::Display);
-        if (d.charging) c.Bolt(end - 24, y + 14, 20, t().sky), end -= 24;
+        if (d.charging || d.full) c.Cable(d.icon, x, y + 9, 30, t(), d.full, 9);
         c.Text(d.name, x + 42, d.about.empty() ? y + 12 : y, end - x - 54, 24, 18, 700, t().fg);
         c.Text(d.about, x + 42, y + 25, end - x - 54, 18, 13, 400, t().sub);
         Hot(ID_TEXT + texts_++, x, y, w, 48, d.name + L", " + d.level + L", " + d.about, kwin::Role::Text);

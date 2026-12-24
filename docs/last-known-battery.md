@@ -14,7 +14,7 @@ battery warnings of receiver-bound models require a current reading.
 
 For example, after a confirmed 81% charging report, a silent receiver leaves
 81% visible with **Last known**, **No recent response** and the age of the
-confirmed report. The lightning bolt disappears. A later confirmed 81% report
+confirmed report. The charging cable disappears. A later confirmed 81% report
 refreshes the timestamp even though the number is unchanged.
 
 ## Evidence and age

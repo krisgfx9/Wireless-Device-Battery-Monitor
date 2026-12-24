@@ -162,6 +162,9 @@ private:
     }
 
     // ---- pages ----
+    void Cable(Canvas& c, const char* icon, float x, float y, float size, gear::St st) {
+        if (st == gear::St::Charging || st == gear::St::Full) c.Cable(icon, x, y, size, t(), st == gear::St::Full);
+    }
     void Overview(Canvas& c, float y) {
         if (g_devices.empty()) { Empty(c, y, "device", T(L"No devices connected or previously detected."), T(L"Turn a wireless device on, or plug its receiver in.")); return; }
         const float area = H - y - 24, gap = 14;
@@ -196,6 +199,7 @@ private:
                 Plate(c, x, top, cw, ch);
                 if (hover == id) c.Box(x, top, cw, ch, 14, kui::Fade(t().fg, 0.04f));
                 c.Icon(icon, x + 16, top + 16, 20, t().fg);
+                Cable(c, icon, x + 16, top + 16, 20, s.st);
                 c.Text(d.name, x + 45, top + 16, cw - 61, 20, 14, 700, t().fg);
                 c.Text(via, x + 16, top + 46, cw / 2, 18, 12, 400, t().sub);
                 c.Text(s.text, x + cw - 16, top + 46, 0, 18, 12, 700, s.ink, kui::Right);
@@ -276,6 +280,7 @@ private:
         } else {
             Plate(c, 24, y, W - 48, 88);
             c.Icon(icon, 42, y + 27, 34, t().fg);
+            Cable(c, icon, 42, y + 27, 34, s.st);
             c.Text(d.name, 90, y + 22, W - 400, 26, 20, 700, t().fg);
             c.Text(sub, 90, y + 48, W - 400, 18, 13, 400, t().sub);
             Big(c, level >= 0 ? std::to_wstring(level) : L"\u2013", W - 42, y + 60, 44, s.value, kui::Right);
@@ -386,6 +391,7 @@ private:
                 c.Box(px, py, pw, h, 8, t().well);
                 c.Text(name, px + 10, py + 10, pw - 40, 16, 12, 600, t().sub);
                 c.Icon(icon, px + pw - 26, py + 10, 16, t().sub);
+                if (b.charging) c.Cable(icon, px + pw - 26, py + 10, 16, t(), false);
                 Big(c, b.percent >= 0 ? std::to_wstring(b.percent) : L"\u2013", px + 10, py + 50, 20, low ? t().bad : t().fg, kui::Left);
                 Level(c, px + 10, py + h - 15, pw - 20, 5, b.percent, b.charging ? t().skyF : low ? t().badF : t().goodF);
             }

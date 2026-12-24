@@ -118,7 +118,7 @@ Cells Fit(const Canvas& cv, const Row& r) {
     if (!r.d.right.empty()) end -= cv.Width(r.d.right, 12, 400) + 10;
     if (r.d.device) {
         if (Pixel()) end -= 94;
-        else end -= 10 + cv.Width(!r.d.levelText.empty() ? r.d.levelText : std::to_wstring(std::max(0, r.d.level)) + L"%", 13, 700) + (r.d.st == gear::St::Charging ? 15 : 0);
+        else end -= 10 + cv.Width(!r.d.levelText.empty() ? r.d.levelText : std::to_wstring(std::max(0, r.d.level)) + L"%", 13, 700);
     }
     c.width = end - c.text;
     return c;
@@ -219,8 +219,8 @@ void PaintRow(Canvas& cv, Level& l, Row& r, int index, float x0, float y0) {
         } else {
             if (r.d.icon) cv.Icon(r.d.icon, gx - 1, mid - 9, 18, ink);
             const std::wstring v = !r.d.levelText.empty() ? r.d.levelText : std::to_wstring(std::max(0, r.d.level)) + L"%";
-            const float w = cv.Text(v, x0 + c.end, mid - 9, 0, 18, 13, 700, ink, kui::Right);
-            if (r.d.st == gear::St::Charging) cv.Bolt(x0 + c.end - w - 15, mid - 6, 12, t.sky);
+            cv.Text(v, x0 + c.end, mid - 9, 0, 18, 13, 700, ink, kui::Right);
+            if (r.d.icon && (r.d.st == gear::St::Charging || r.d.st == gear::St::Full)) cv.Cable(r.d.icon, gx - 1, mid - 9, 18, t, r.d.st == gear::St::Full, 0, 2);
         }
     }
     float right = x0 + c.end;
