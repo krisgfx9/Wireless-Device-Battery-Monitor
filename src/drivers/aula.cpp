@@ -137,6 +137,7 @@ struct Model {
     BYTE code[6];
     const wchar_t* name;
 };
+constexpr wchar_t kRedragonK707[] = L"Redragon K707";
 const Model kModels[] = {
     { { 0x03, 0x00, 0x00, 0x00, 0x02, 0x1C }, L"MCHOSE G87" },
     { { 0x03, 0x00, 0x00, 0x00, 0x00, 0x77 }, L"MCHOSE K99" },
@@ -158,6 +159,7 @@ const Model kModels[] = {
     { { 0x0A, 0x00, 0x00, 0x00, 0x00, 0x34 }, L"MCHOSE G87 V2" },
     { { 0x03, 0x00, 0x00, 0x00, 0x00, 0x6A }, L"Redragon Horus Pro" },
     { { 0x03, 0x00, 0x00, 0x00, 0x03, 0xDA }, L"Redragon Horus Pro V2" },
+    { { 0x03, 0x00, 0x00, 0x00, 0x01, 0x62 }, kRedragonK707 },  // 0x05 reply 13 05 01 00 0A 03 00 00 00 01 62
 };
 
 BYTE Sum(const std::vector<BYTE>& b, size_t n) {
@@ -394,6 +396,7 @@ struct ReceiverState {
     bool answered = false;
     int misses = 0, backoffs = 0;
     ULONGLONG firstMiss = 0, nextTry = 0;
+    const wchar_t* model = nullptr;  // from kModels, kept until the receiver is unplugged
 };
 constexpr int kMissesBeforeBackoff = 3;
 constexpr ULONGLONG kBackoffAfterMs = 5 * 60 * 1000;  // keep asking for 5 minutes: the keyboard may be switched on late
@@ -597,7 +600,10 @@ void PollAula(PollContext& ctx) {
                            product.find(L"MCHOSE 2.4G Wireless") != std::wstring::npos;
             // M HUB names a 05AC:024F keyboard from its product string ("K87", "K99"), so ask for the
             // model code there whatever the name is.
-            const wchar_t* model = generic || IsAppleId(vid, pid) ? IdentifyModel(d) : nullptr;
+            // The lookup has its own 1.3 s deadline, which an idle keyboard sometimes misses (1 of 6 polls on a
+            // K707); the model found earlier is kept then, so the name and the K707 rule below do not flip.
+            if (!st.model && (generic || IsAppleId(vid, pid))) st.model = IdentifyModel(d);
+            const wchar_t* model = st.model;
             bool mchose = vid == 0x41E4 || IsAppleId(vid, pid) || model != nullptr;
             std::vector<BYTE> r;
             tried = true;
@@ -623,7 +629,15 @@ void PollAula(PollContext& ctx) {
             // long as it was wired), so it is not shown: the tray keeps the last level with the charging
             // mark. 100 with the cable in is shown, as fully charged. This also covers the G98 V2 (41E4:2004),
             // whose receiver answers a fixed 50 for the whole charge.
-            if (!s.charging || level == 100) s.percent = level;
+            // The Redragon K707 is the exception: its firmware keeps raising the level while it charges (it went
+            // 5% -> 20% within half an hour on the cable), holds it at 99 until the charge ends and then reports
+            // 0x11, on the cable and charged.
+            const bool k707 = model == kRedragonK707;
+            if (k707) {
+                s.charging = r[6] == 0x10;
+                s.full = r[6] == 0x11;
+            }
+            if (!s.charging || level == 100 || k707) s.percent = level;
             // An idle keyboard sometimes misses the 4 s deadline (4 of 15 polls on an F75 that was awake);
             // keep the last value instead of dropping the keyboard until the next poll.
             s.graceSec = 1800;
