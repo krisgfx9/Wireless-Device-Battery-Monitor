@@ -134,7 +134,7 @@ void Draw(Canvas& cv, const WidgetItem& it, const char* name, float x, float y, 
     for (const char* d : kScufIcon) cv.Path(d, at, c, stroke > 2 ? stroke - 2 : 0);
 }
 
-void Glyph(Canvas& cv, const WidgetItem& it, float x, float y, float size, Col c, const Look& look, const Tok& t) {
+void Face(Canvas& cv, const WidgetItem& it, float x, float y, float size, Col c, const Look& look, const Tok& t) {
     const int s = cv.P(size);
     std::vector<DWORD> own;
     if (!it.iconFile.empty() && icon_image::Load(it.iconFile, s, own) && own.size() >= (size_t)s * s) {
@@ -159,6 +159,15 @@ void Glyph(Canvas& cv, const WidgetItem& it, float x, float y, float size, Col c
     Draw(cv, it, name, x, y, size, tint ? tint : c);
 }
 
+// The icon, on its cable while the device is on power. `above` to `ring`: see Canvas::Cable.
+void Glyph(Canvas& cv, const WidgetItem& it, float x, float y, float size, Col c, const Look& look, const Tok& t, float above = 99, float under = 99, float ring = 0) {
+    Face(cv, it, x, y, size, c, look, t);
+    if (!(it.charging || it.full) || it.asleep || it.offline || Mic(it)) return;
+    WidgetItem plain;
+    plain.icon = IconName(it), plain.iconFile = it.iconFile, plain.scufOutline = it.scufOutline;
+    cv.Cable(plain.icon, x, y, size, t, it.full, above, under, ring, [&](Canvas& alone) { Face(alone, plain, 0, 0, size, 0xFFFFFFFF, look, t); });
+}
+
 // The value, its small % and the mark after it. Draws only with `cv`'s colour; returns the width.
 float Reading(Canvas& cv, const WidgetItem& it, float x, float y, float h, float size, const Look& look, const Tok& t, bool draw) {
     const Col fg = it.dim ? t.off : Low(it) ? t.bad : t.fg;
@@ -181,9 +190,6 @@ float Reading(Canvas& cv, const WidgetItem& it, float x, float y, float h, float
     if (it.full) {
         if (draw) cv.Icon("check", x + at + 2.5f, my - 4.5f, 9, t.good, 3);
         at += 11.5f;
-    } else if (it.charging) {
-        if (draw) cv.Bolt(x + at + 2.5f, my - 4, 8, t.sky);
-        at += 10.5f;
     } else if (it.asleep) {
         if (draw) cv.Icon("moon", x + at + 2.5f, my - 3.5f, 7, t.off, 2.2f);
         at += 9.5f;
@@ -229,9 +235,10 @@ void Fit(gear::Cfg& c) {
     const std::wstring v = c.ownValue ? c.value : c.st == gear::St::Unknown ? std::wstring(L"?") : std::to_wstring((int)(c.v + 0.5f));
     float text = probe.Width(v, c.fs, 800);
     if (!c.ownValue && !c.noPercent) text += 3 + probe.Width(L"%", std::floor(c.fs * 0.55f + 0.5f), 800);
-    if (!c.tag.empty()) text = std::max(text, probe.Width(c.tag, c.tagSize, 700));
-    const float mark = c.st == gear::St::Charging ? 7.0f : c.st == gear::St::Low ? 3.0f : 1.0f;  // the bolt or "!" before it
-    const float after = c.st == gear::St::Asleep || c.st == gear::St::Charging ? 4.0f : 2.0f;
+    const bool cable = c.st == gear::St::Charging || c.st == gear::St::Full;  // it hangs beside the name
+    if (!c.tag.empty()) text = std::max(text, probe.Width(c.tag, c.tagSize, 700) + (cable && std::strncmp(c.id, "bud", 3) ? 5 * c.c : 0));
+    const float mark = c.st == gear::St::Low ? 3.0f : 1.0f;  // the "!" before it
+    const float after = c.st == gear::St::Asleep ? 4.0f : 2.0f;
     const float cells = std::max(32.0f, std::ceil((14 + text) / c.c) + mark + art + after);
     c.w = cells * c.c, c.sx = cells - after - art / 2, c.bigArt = true;
 }
@@ -337,11 +344,11 @@ std::unique_ptr<Canvas> ClassicStrip(const std::vector<const WidgetItem*>& shown
             if ((int)i == look.hover && !shown.empty()) cv->Box(x + 1, cy + 1, w - 2, 36, 6, kui::Fade(t.fg, 0.08f));
             const Col fg = it.dim ? t.off : Low(it) ? t.bad : t.fg;
             if (look.barOnly && Percent(it) && !Mic(it)) {
-                Glyph(*cv, it, cx - 9, cy + 5, 18, fg, look, t);
+                Glyph(*cv, it, cx - 9, cy + 5, 18, fg, look, t, 0, 2);
                 Bar(*cv, it, cx - 11, cy + 28, 22, look, t);
                 continue;
             }
-            Glyph(*cv, it, cx - 8.5f, cy + 2, 17, fg, look, t);
+            Glyph(*cv, it, cx - 8.5f, cy + 2, 17, fg, look, t, 0, 2);
             float size = 12;
             while (size > 6.5f && cv->Width(Value(it), size, 700, kui::Display) > w - 3) size -= 0.5f;
             cv->Text(Value(it), x, cy + 19, w, 13, size, 700, fg, kui::Center, kui::Display);
@@ -386,24 +393,24 @@ std::unique_ptr<Canvas> ClassicStrip(const std::vector<const WidgetItem*>& shown
             cv->Arc(cx, cy, 15, 2.5f, 1, t.track);
             if (it.percent > 0) cv->Arc(cx, cy, 15, 2.5f, std::min(it.percent, 100) / 100.0f, own ? own : Level(it, t));
             const float g = look.smaller ? 14.0f : 16.0f;
-            Glyph(*cv, it, cx - g / 2, cy - g / 2, g, fg, look, t);
+            Glyph(*cv, it, cx - g / 2, cy - g / 2, g, fg, look, t, 99, 99, 13.75f);
         } else if (stacked && look.barOnly && Percent(it) && !Mic(it)) {
-            Glyph(*cv, it, s.x + s.w / 2 - 9, s.y + 2, 18, fg, look, t);
+            Glyph(*cv, it, s.x + s.w / 2 - 9, s.y + 2, 18, fg, look, t, 0, 2);
             Bar(*cv, it, s.x + kPad, s.y + 25, 22, look, t);
         } else if (stacked) {
             const float w = Reading(*cv, it, 0, 0, 0, 12, look, t, false);
-            Glyph(*cv, it, s.x + s.w / 2 - 8.5f, s.y, 17, fg, look, t);
+            Glyph(*cv, it, s.x + s.w / 2 - 8.5f, s.y, 17, fg, look, t, 0, 2);
             Reading(*cv, it, s.x + (s.w - w) / 2, s.y + 18, 14, 12, look, t, true);
         } else {
             float x = s.x + kPad;
             if (it.label.empty() || look.smaller) {
-                Glyph(*cv, it, x, s.y + 16 - big / 2, big, fg, look, t);
+                Glyph(*cv, it, x, s.y + 16 - big / 2, big, fg, look, t, 99, it.label.empty() ? 99.0f : -5.0f);
                 x += big;
                 if (!it.label.empty())  // two of a kind: a tiny name on the corner of the icon
                     cv->Edged(it.label, x + 3, s.y + 16 + big / 2 + 2.5f, 7, 600, fg, t.bar, 2, kui::Right);
             } else {  // two of a kind: a short name under the glyph
                 const float w = std::max(18.0f, cv->Width(it.label, 9, 600));
-                Glyph(*cv, it, x + w / 2 - 9, s.y + 1, 18, fg, look, t);
+                Glyph(*cv, it, x + w / 2 - 9, s.y + 1, 18, fg, look, t, 0, 2);
                 cv->Text(it.label, x, s.y + 20, w + 1, 11, 9, 600, it.dim ? t.off : t.sub, kui::Center);
                 x += w;
             }
@@ -532,7 +539,8 @@ std::unique_ptr<Canvas> PixelCard(const WidgetItem* it, const std::wstring& mess
         std::vector<std::wstring> sub{ it->via };
         for (const auto& r : it->rows)
             if (sub.size() < 2) sub.push_back(r.first + L" " + r.second);
-        if (it->full && !it->side.empty()) sub = { it->via, it->side }, c.note.clear();  // the device floats where the note is
+        if ((it->full || (it->charging && it->percent > 70)) && !it->side.empty())
+            sub = { it->via, it->side }, c.note.clear();  // the device and its cable float where the note is
         c.sub = Joined(sub);
         if (Mic(*it)) {
             c.h = 192, c.v = it->alert ? 18.0f : 100.0f, c.ownValue = true, c.value = it->text, c.fs = 44, c.vy = 118, c.noHat = true, c.sx = 42, c.sub = it->side;
@@ -573,8 +581,10 @@ struct CardPen {
         const float rw = right.empty() ? 0 : cv.Width(right, 12, 400);
         if (draw) {
             WidgetItem plain = it ? *it : WidgetItem{};
-            plain.dim = plain.charging = false, plain.icon = icon;
-            Glyph(cv, plain, x + 4, y + 4, 18, low ? t.bad : t.fg, look, t);
+            plain.dim = false, plain.icon = icon;
+            Look still = look;
+            still.animate = false;
+            Glyph(cv, plain, x + 4, y + 4, 18, low ? t.bad : t.fg, still, t);
             cv.Text(name, x + 30, y + 3, w - 34 - (rw ? rw + 10 : 0), 20, 14, 700, t.fg);
             cv.Text(right, x + w - 4 - rw, y + 3, 0, 20, 12, 400, t.sub);
         }
@@ -669,8 +679,8 @@ float ClassicCardBody(Canvas& cv, const WidgetItem* it, const std::wstring& mess
             const float bx = p.x + i * (w + 8), by = p.y;
             cv.Box(bx, by, w, 75, 8, t.well);
             cv.Text(b.name, bx + 10, by + 12, w - 38, 16, 12, 600, t.sub);
-            if (b.charging) cv.Bolt(bx + w - 23, by + 13.5f, 13, t.sky);
-            else cv.Icon(b.icon, bx + w - 26, by + 12, 16, t.fg);
+            cv.Icon(b.icon, bx + w - 26, by + 12, 16, t.fg);
+            if (b.charging) cv.Cable(b.icon, bx + w - 26, by + 12, 16, t, false);
             const std::wstring v = b.percent >= 0 ? std::to_wstring(b.percent) : L"?";
             const float vw = cv.Edged(v, bx + 10, by + 56 - 0.5f, 22, 700, b.percent >= 0 ? t.fg : t.off, 0, 0);
             if (b.percent >= 0) cv.Edged(L"%", bx + 13 + vw, by + 55.5f, 12, 600, t.sub, 0, 0);
@@ -694,11 +704,10 @@ float ClassicCardBody(Canvas& cv, const WidgetItem* it, const std::wstring& mess
             if (Percent(*it)) used += 4 + cv.Edged(L"%", p.x + 8 + vw, p.y + 40, 16, 600, low ? t.bad : t.sub, 0, 0);
             const Col rc = low ? t.bad : it->full ? t.good : it->charging ? t.sky : t.sub;
             const std::wstring& side = it->side;
-            const float mark = it->full ? 18.0f : it->charging ? 17.0f : 0.0f, room = p.w - 8 - used - 12 - mark, sw = std::min(room, cv.Width(side, 12, 600));
+            const float mark = it->full ? 18.0f : 0.0f, room = p.w - 8 - used - 12 - mark, sw = std::min(room, cv.Width(side, 12, 600));
             if (!side.empty() && room > 30) {
                 cv.Text(side, p.x + p.w - 4 - sw, p.y + 26, sw + 1, 18, 12, 600, rc);
                 if (it->full) cv.Icon("check", p.x + p.w - 4 - sw - 18, p.y + 28, 14, t.good, 3);
-                else if (it->charging) cv.Bolt(p.x + p.w - 4 - sw - 17, p.y + 28.5f, 13, t.sky);
             }
             cv.Box(p.x + 4, p.y + 54, p.w - 8, 6, 3, t.track);
             if (it->percent > 0) cv.Box(p.x + 4, p.y + 54, std::max(6.0f, (p.w - 8) * std::min(it->percent, 100) / 100), 6, 3, c);

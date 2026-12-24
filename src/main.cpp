@@ -3464,7 +3464,7 @@ std::vector<settings_window::Device> SettingsDevices() {
         v.level = !d.levelText.empty() ? d.levelText : Percent(d.level);
         if (!e->st.via.empty() && e->st.via != L"demo") v.about = T(e->st.via);
         if (const std::wstring state = SideText(*e); !state.empty()) v.about += (v.about.empty() ? L"" : L"  \u00B7  ") + state;
-        v.low = d.st == gear::St::Low, v.charging = d.st == gear::St::Charging;
+        v.low = d.st == gear::St::Low, v.charging = d.st == gear::St::Charging, v.full = d.st == gear::St::Full;
         v.faint = d.st == gear::St::Asleep || d.st == gear::St::Off || d.st == gear::St::Unknown;
         out.push_back(std::move(v));
     }

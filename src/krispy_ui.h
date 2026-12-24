@@ -5,6 +5,7 @@
 #include <windows.h>
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -87,7 +88,12 @@ public:
     void Poly(const std::vector<POINTFLOAT>& p, Col c);  // filled, design px
     void Polyline(const std::vector<POINTFLOAT>& p, float t, Col c);
     void Icon(const char* name, float x, float y, float size, Col c, float stroke = 2);
-    void Bolt(float x, float y, float size, Col c);
+    // The charging cable of the device whose icon was drawn there: a plug at its port and a short lead, green when `full`.
+    // `above`, `under`: the free room over and under the icon; where the port has too little, the plug goes into the side.
+    // `ring`: the lead runs on to a ring this far around the icon's middle. The port is found on the icon drawn alone, by
+    // `icon` at 0, 0 (left out: Icon(device)).
+    void Cable(const char* device, float x, float y, float size, const Tok& t, bool full, float above = 99, float under = 99, float ring = 0,
+               const std::function<void(Canvas&)>& icon = nullptr);
     void Hicon(HICON icon, float x, float y, float size, float alpha = 1);
 
     // One line of text, its middle at the middle of (y, bh); cut with an ellipsis at bw (0: no limit). Returns its width.

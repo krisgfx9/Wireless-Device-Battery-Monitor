@@ -56,7 +56,7 @@ struct Content { std::vector<Group> left, right; };  // the Devices page has onl
 struct Device {
     std::wstring key, name, level, about;  // about: "Bluetooth, 14 h left"
     const char* icon = "device";
-    bool low = false, faint = false, charging = false;
+    bool low = false, faint = false, charging = false, full = false;
 };
 
 // Views of the Devices page beside the devices themselves.
