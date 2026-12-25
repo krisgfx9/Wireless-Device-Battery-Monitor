@@ -121,6 +121,8 @@ void SetRingWhenCrowded(bool on);
 // The id of the monitor whose taskbar is at `pt` (screen coordinates), or empty when no taskbar is there. Used for
 // WidgetItem::hiddenOn.
 std::wstring MonitorIdAt(POINT pt);
+// Screen rectangle of the taskbar under `pt` (including WinRust's topbar or a strip over it), or false.
+bool TaskbarRectAt(POINT pt, RECT& out);
 // Taskbars on screen (the main one plus one per other monitor that shows a taskbar).
 int TaskbarCount();
 // Which taskbars show the strip: L"all" (default), L"main", or the id of one other monitor from

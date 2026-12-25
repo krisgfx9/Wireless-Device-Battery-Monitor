@@ -3580,11 +3580,7 @@ void ShowMenu() {
     // so its last items (Exit) ended up under the taskbar. Excluding the taskbar's rectangle makes Windows
     // open the menu above it (below / beside it for a top or side taskbar).
     TPMPARAMS tpm{ sizeof(tpm) };
-    HWND under = GetAncestor(WindowFromPoint(pt), GA_ROOT);
-    wchar_t cls[32] = {};
-    if (under) GetClassNameW(under, cls, ARRAYSIZE(cls));
-    bool fromTaskbar = !wcscmp(cls, L"Shell_TrayWnd") || !wcscmp(cls, L"Shell_SecondaryTrayWnd");
-    if (fromTaskbar) GetWindowRect(under, &tpm.rcExclude);
+    bool fromTaskbar = widget::TaskbarRectAt(pt, tpm.rcExclude);
     bool sideBar = fromTaskbar && tpm.rcExclude.bottom - tpm.rcExclude.top > tpm.rcExclude.right - tpm.rcExclude.left;
 #ifdef KRISPY_SHOTS
     if (g_menuShots) { kmenu::Render(look, g_menuShotScale, g_menuShots); DestroyMenu(m); return; }
