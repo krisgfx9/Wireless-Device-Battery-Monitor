@@ -294,6 +294,8 @@ test: test-registered test-update-core test-update-win test-update-signature
 	./build/battery_sanity_test.exe
 	$(CXX) $(CXXFLAGS) tests/playstation_ds4_usb_test.cpp src/drivers/playstation.cpp -o build/playstation_ds4_usb_test.exe
 	./build/playstation_ds4_usb_test.exe
+	$(CXX) $(CXXFLAGS) tests/playstation_link_test.cpp src/drivers/playstation_link.cpp -o build/playstation_link_test.exe
+	./build/playstation_link_test.exe
 	$(CXX) -std=c++17 -O2 -Wall -Wextra tests/incott_protocol_test.cpp -o build/incott_protocol_test.exe
 	./build/incott_protocol_test.exe
 	$(CXX) $(CXXFLAGS) -Isrc tests/incott_driver_test.cpp src/drivers/misc_mice.cpp src/drivers/xenta_protocol.cpp -o build/incott_driver_test.exe
