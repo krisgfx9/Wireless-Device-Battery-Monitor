@@ -8,6 +8,7 @@
 // apps, the battery strip and other widgets) are blocked; the strip goes into a free gap between them, keeping
 // `gap` pixels from its neighbours, or nowhere when the chosen spot has no room.
 #include <algorithm>
+#include <cstdint>
 #include <cstdlib>
 #include <vector>
 
@@ -16,6 +17,24 @@ namespace strip_place {
 struct Rect {
     int left = 0, top = 0, right = 0, bottom = 0;
 };
+
+// Explorer leaves two physical pixels of the sliding taskbar on screen. On a layered child,
+// only zero alpha passes the mouse through to Explorer. Keep both edges clear so the pointer
+// stays on the taskbar as it opens, until it moves inward onto a device.
+inline void ClearRevealEdges(std::uint32_t* pixels, int width, int height, bool vertical) {
+    constexpr int edge = 2;
+    if ((vertical ? width : height) <= 2 * edge) return;
+    if (vertical) {
+        for (int y = 0; y < height; ++y) {
+            auto* row = pixels + y * width;
+            std::fill_n(row, edge, 0);
+            std::fill_n(row + width - edge, edge, 0);
+        }
+    } else {
+        std::fill_n(pixels, edge * width, 0);
+        std::fill_n(pixels + (height - edge) * width, edge * width, 0);
+    }
+}
 
 enum class Spot {
     NextToLevels,  // just before the battery levels / notification area (packed against them)
