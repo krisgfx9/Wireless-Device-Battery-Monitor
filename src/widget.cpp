@@ -40,6 +40,7 @@ bool g_showLevelBar = false;    // thin level bar under numeric levels in Icon s
 bool g_animateCharging;  // charging icons fill green in a loop (menu option, PR #2463)
 bool g_connectionIcons;  // wireless mark after 2.4 GHz devices' levels (menu option, PR #2277)
 bool g_vertical;    // the primary taskbar is docked left or right: one block per device, stacked (PR #321)
+bool g_autoHide;    // Explorer needs the screen edge to reveal the taskbar
 bool g_makeRoom = true;  // step past other apps' widgets in the taskbar instead of covering them
 widget::VerticalPlace g_place = widget::VerticalPlace::Auto;  // where the column sits on such a taskbar (menu option)
 bool g_farLeft;     // at the left end of the taskbar instead of next to the clock (menu option)
@@ -784,6 +785,13 @@ strip_view::Look LookOf(HWND wnd, bool hover) {
     return l;
 }
 
+bool IsDisplayFusionTaskbar(HWND w);
+
+bool AutoHideEnabled() {
+    APPBARDATA data{ sizeof(data) };
+    return (SHAppBarMessage(ABM_GETSTATE, &data) & ABS_AUTOHIDE) != 0;
+}
+
 // Draws the strip for one window: the primary one or a mirror on a secondary taskbar.
 // Returns true only when the layered surface was updated with a valid non-empty size.
 bool PaintStrip(HWND wnd, HWND taskbar, bool hover, SIZE& size, std::vector<RECT>& itemRects) {
@@ -811,6 +819,8 @@ bool PaintStrip(HWND wnd, HWND taskbar, bool hover, SIZE& size, std::vector<RECT
         g_lastW = -1;
         return true;
     }
+    if (g_autoHide && wnd != g_float && !look.ghost && (taskbar == g_taskbar || !IsDisplayFusionTaskbar(taskbar)))
+        strip_place::ClearRevealEdges(cv->px, W, H, bar.bottom > bar.right);
     if (!Update(wnd, *cv, nullptr)) return false;
     size = { W, H };
     return true;
@@ -846,8 +856,6 @@ void HideMirror(Mirror& m) {
 
 // The window's own visible flag (IsWindowVisible() is also false while the taskbar itself is hidden).
 bool Shown(HWND w) { return (GetWindowLongW(w, GWL_STYLE) & WS_VISIBLE) != 0; }
-
-bool IsDisplayFusionTaskbar(HWND w);
 
 // Where a strip `size` big goes on `bar` while it has a dragged spot (WidgetAlong), in screen coordinates: as near
 // to that spot as it fits without covering the tray, the taskbar apps or another widget. False with no dragged spot,
@@ -1879,6 +1887,7 @@ bool Create(HINSTANCE inst, HWND notifyWnd, UINT clickMsg, UINT hoverMsg, bool l
     RECT tb;
     GetWindowRect(g_taskbar, &tb);
     g_vertical = tb.bottom - tb.top > tb.right - tb.left;  // left / right taskbar: devices stacked in a column
+    g_autoHide = !g_myFinder && AutoHideEnabled();
     // Windows 11's taskbar is a XAML island; on Windows 10 the task buttons live in ReBarWindow32
     // and have to be narrowed so they never slide under the widget.
     g_beforeXaml = !g_myFinder && !FindWindowExW(g_taskbar, nullptr, kXamlBridge, nullptr);
@@ -1991,6 +2000,14 @@ bool Alive() {
     ULONGLONG now = GetTickCount64();
     if (!hiddenSince) hiddenSince = now;
     return now - hiddenSince < 2000;
+}
+
+void RefreshAutoHide() {
+    if (!g_wnd || g_myFinder) return;
+    const bool on = AutoHideEnabled();
+    if (on == g_autoHide) return;
+    g_autoHide = on;
+    PaintAll();
 }
 
 void Redraw() {

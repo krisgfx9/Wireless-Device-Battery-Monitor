@@ -70,6 +70,7 @@ void Redraw();  // with other device icons
 // Re-reads "Show accent colour on Start and taskbar" and the accent colour: the hover card
 // takes the taskbar's accent colour while it is shown there. Call on WM_SETTINGCHANGE "ImmersiveColorSet".
 void RefreshAccent();
+void RefreshAutoHide();
 // Draws a rounded plate in the taskbar's colours behind the text (kept across Create/Destroy).
 void SetBackground(bool on);
 // Include '%' after numeric battery levels (kept across Create/Destroy).

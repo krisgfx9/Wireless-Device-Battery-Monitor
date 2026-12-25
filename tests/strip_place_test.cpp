@@ -47,6 +47,18 @@ static Taskbar Rtl() {
 
 int main() {
     Rect r;
+    // On an auto-hidden taskbar the exposed edge must pass the mouse to Explorer, even
+    // with a painted background. The inner area and both ends along the strip stay intact.
+    for (bool vertical : { false, true }) {
+        const int w = vertical ? 60 : 143, h = vertical ? 143 : 60;
+        std::vector<std::uint32_t> pixels(w * h, 0xff123456);
+        ClearRevealEdges(pixels.data(), w, h, vertical);
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x) {
+                const int across = vertical ? x : y;
+                CHECK(pixels[y * w + x] == (across < 2 || across >= 58 ? 0u : 0xff123456u));
+            }
+    }
     // Each spot on a horizontal left-to-right taskbar.
     {
         Taskbar t = Horizontal();
