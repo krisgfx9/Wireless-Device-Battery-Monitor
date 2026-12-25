@@ -87,11 +87,13 @@ class FinderOrderGuard {
                 if (coveringBar) {
                     HWND above=GetWindow(coveringBar,GW_HWNDPREV);
                     bool top=(GetWindowLongPtrW(coveringBar,GWL_EXSTYLE)&WS_EX_TOPMOST)!=0;
+                    HWND fallback=top?HWND_TOPMOST:HWND_TOP;
                     if(above!=context->field) {
                         if(!above||((GetWindowLongPtrW(above,GWL_EXSTYLE)&WS_EX_TOPMOST)!=0)!=top)
-                            above=top?HWND_TOPMOST:HWND_TOP;
-                        SetWindowPos(context->field,above,0,0,0,0,
-                                     SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOOWNERZORDER|SWP_NOSENDCHANGING);
+                            above=fallback;
+                        constexpr UINT swpFlags=SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_NOOWNERZORDER|SWP_NOSENDCHANGING;
+                        if(!SetWindowPos(context->field,above,0,0,0,0,swpFlags)&&above!=fallback)
+                            SetWindowPos(context->field,fallback,0,0,0,0,swpFlags);
                     }
                 }
             }

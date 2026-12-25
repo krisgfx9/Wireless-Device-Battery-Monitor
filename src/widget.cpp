@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <climits>
 #include <cmath>
+#include <memory>
 
 namespace widget {
 // ReadTaskbar(), optionally leaving out the battery strips themselves (to place one of them).
@@ -60,6 +61,9 @@ int g_lastW = -1, g_lastDpi = 0, g_lastLeft = -1;
 // taskbar, the strip moves to that monitor (WidgetMonitor). The menu's position options clear WidgetAlong.
 int g_anchorLeft = -1;   // where the strip goes with no offset (taskbar client x), from the last Reposition
 bool g_pressed = false, g_dragging = false;
+HWND g_dragWnd = nullptr;    // strip currently pressed / dragged (for kDragTimer)
+HWND g_droppedWnd = nullptr; // strip whose drag just ended via kDragTimer (suppresses queued WM_LBUTTONUP click)
+ULONGLONG g_droppedAt = 0;
 POINT g_pressAt{};
 int g_grabDx = 0, g_grabDy = 0;
 HWND g_ghost;            // the copy that follows the mouse
@@ -92,6 +96,10 @@ HINSTANCE g_inst;
 // MyDockFinder host (experimental, PR #251): the strip is a separate composited popup that follows
 // the first MyFinder bar, left of its system indicators.
 bool g_myFinder = false;
+// WinRust topbar host: topbar.exe hides its proxy Shell_TrayWnd and draws visible "topbar" / "topbar_second"
+// windows (often elevated), so the strips float as layered WS_POPUP windows kept directly above those bars.
+bool g_winRust = false;
+HWND g_winRustTrayHost = nullptr;
 CompositionSurface g_composition;
 FinderOrderGuard g_orderGuard;
 bool g_compositionReady = false;
@@ -107,7 +115,9 @@ struct Mirror {
     SIZE size{};
     int dpi = 0;
     int lastLeft = INT_MIN;  // client x it was last placed at; INT_MIN = not placed (hidden)
+    RECT lastBar{};          // last screen rect of `bar` (WinRust popup mirrors don't auto-move with parent)
     std::vector<RECT> itemRects;  // each device's area in this strip (for the hover card)
+    std::unique_ptr<FinderOrderGuard> orderGuard;  // keeps WinRust secondary popup strip above topbar_second
 };
 std::vector<Mirror> g_mirrors;
 // Floating on the desktop (WidgetFloat): Ctrl+drag a strip off the taskbar. One always-on-top popup on a plate
@@ -139,24 +149,92 @@ int g_finderEdge = -1;
 myfinder::Foreground g_finderForeground = myfinder::Foreground::Unknown;
 ULONGLONG g_finderUpdated = 0;
 HANDLE g_finderWake = nullptr;
-bool FinderAboveStrip() {
-    for (HWND window = GetWindow(g_wnd, GW_HWNDPREV); window; window = GetWindow(window, GW_HWNDPREV))
-        if (window == g_taskbar) return true;
+bool BarAboveStrip(HWND strip, HWND bar) {
+    if (!strip || !bar) return false;
+    for (HWND window = GetWindow(strip, GW_HWNDPREV); window; window = GetWindow(window, GW_HWNDPREV))
+        if (window == bar) return true;
     return false;
+}
+bool FinderAboveStrip() { return BarAboveStrip(g_wnd, g_taskbar); }
+
+void RaiseStripAboveBar(HWND strip, HWND bar) {
+    if (!strip || !bar || !IsWindowVisible(strip) || !IsWindowVisible(bar) || !BarAboveStrip(strip, bar)) return;
+    HWND above = GetWindow(bar, GW_HWNDPREV);
+    const bool top = (GetWindowLongPtrW(bar, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+    const HWND fallback = top ? HWND_TOPMOST : HWND_TOP;
+    if (!above || ((GetWindowLongPtrW(above, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0) != top) above = fallback;
+    constexpr UINT flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOSENDCHANGING;
+    if (!SetWindowPos(strip, above, 0, 0, 0, 0, flags) && above != fallback)
+        SetWindowPos(strip, fallback, 0, 0, 0, 0, flags);
+}
+
+bool IsTaskbarShown(HWND tb);
+bool WinRustTrayRect(HWND bar, RECT& tr);
+void HideCard();
+void HideCardFor(HWND strip);
+void DestroyGhost();
+bool StripCovered(HWND wnd, HWND bar) {
+    if (!g_winRust) return widget::CoveredByOthers(wnd);
+    const bool hostTopmost = (GetWindowLongPtrW(bar, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+    const bool stripTopmost = (GetWindowLongPtrW(wnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+    return hostTopmost != stripTopmost || BarAboveStrip(wnd, bar);
+}
+
+void PlaceBarStrip(HWND wnd, HWND bar, int clientX, int clientY, int w, int h) {
+    if (!g_winRust) {
+        SetWindowPos(wnd, HWND_TOP, clientX, clientY, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        return;
+    }
+    if (!IsTaskbarShown(bar)) {
+        if (IsWindowVisible(wnd)) ShowWindow(wnd, SW_HIDE);
+        return;
+    }
+    POINT origin{ clientX, clientY };
+    ClientToScreen(bar, &origin);
+    const bool hostTopmost = (GetWindowLongPtrW(bar, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+    const bool stripTopmost = (GetWindowLongPtrW(wnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
+    const bool topmostChanged = hostTopmost != stripTopmost;
+    if (topmostChanged)
+        SetWindowPos(wnd, hostTopmost ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    UINT flags = SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+    if (!IsWindowVisible(wnd)) flags |= SWP_SHOWWINDOW;
+    const HWND fallback = hostTopmost ? HWND_TOPMOST : HWND_TOP;
+    HWND above = nullptr;
+    if (IsWindowVisible(wnd) && !BarAboveStrip(wnd, bar) && !topmostChanged) {
+        flags |= SWP_NOZORDER;
+    } else {
+        above = GetWindow(bar, GW_HWNDPREV);
+        // A hidden strip can still occupy the z-order slot directly above `bar`; passing `wnd` as
+        // hWndInsertAfter makes SetWindowPos a silent no-op (returns TRUE without showing/moving).
+        if (above == wnd) {
+            flags |= SWP_NOZORDER;
+            above = nullptr;
+        } else if (!above || ((GetWindowLongPtrW(above, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0) != hostTopmost) {
+            above = fallback;
+        }
+    }
+    RECT cur{};
+    if (GetWindowRect(wnd, &cur)) {
+        if (cur.left == origin.x && cur.top == origin.y) flags |= SWP_NOMOVE;
+        if (cur.right - cur.left == w && cur.bottom - cur.top == h) flags |= SWP_NOSIZE;
+    }
+    if ((flags & (SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER)) != (SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER) ||
+        (flags & SWP_SHOWWINDOW)) {
+        if (!SetWindowPos(wnd, above, origin.x, origin.y, w, h, flags) && !(flags & SWP_NOZORDER) && above != fallback)
+            SetWindowPos(wnd, fallback, origin.x, origin.y, w, h, flags);
+    }
 }
 
 HWINEVENTHOOK g_finderOrderHook = nullptr, g_finderForegroundHook = nullptr;
 bool g_finderOrderQueued = false;
 
 void CALLBACK FinderOrderEvent(HWINEVENTHOOK, DWORD, HWND, LONG, LONG, DWORD, DWORD) {
-    if (!g_myFinder || !g_wnd || !g_taskbar || g_finderOrderQueued || !FinderAboveStrip()) return;
+    if ((!g_myFinder && !g_winRust) || !g_wnd || !g_taskbar || g_finderOrderQueued) return;
     g_finderOrderQueued = true;
-    HWND above = GetWindow(g_taskbar, GW_HWNDPREV);
-    const bool top = (GetWindowLongPtrW(g_taskbar, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
-    if (!above || ((GetWindowLongPtrW(above, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0) != top)
-        above = top ? HWND_TOPMOST : HWND_TOP;
-    SetWindowPos(g_wnd, above, 0, 0, 0, 0,
-                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOSENDCHANGING);
+    RaiseStripAboveBar(g_wnd, g_taskbar);
+    if (g_winRust)
+        for (const auto& m : g_mirrors) RaiseStripAboveBar(m.wnd, m.bar);
     g_finderOrderQueued = false;
 }
 
@@ -659,6 +737,15 @@ RECT WidgetsButtonRect() {
 bool FarLeftX(HWND bar, int width, int& x) {
     RECT br{};
     if (width <= 0 || !GetWindowRect(bar, &br)) return false;
+    if (g_winRust) {
+        if (!g_farLeft || g_beforeApps || g_afterApps) return false;
+        x = br.left + Px(4);
+        int limit = (int)br.right;
+        RECT tr{};
+        if (bar == g_taskbar && WinRustTrayRect(bar, tr)) limit = tr.left;
+        else if (bar != g_taskbar) limit = (int)br.right - Px(96);
+        return x + width + Px(4) <= limit;
+    }
     bool ok = false;
     AcquireSRWLockShared(&g_wbLock);
     for (const auto& s : g_spans)
@@ -842,6 +929,8 @@ void PaintMirror(Mirror& m) {
 void HideMirror(Mirror& m) {
     if (m.lastLeft != INT_MIN || IsWindowVisible(m.wnd)) ShowWindow(m.wnd, SW_HIDE);
     m.lastLeft = INT_MIN;
+    m.lastBar = {};
+    if (m.wnd) HideCardFor(m.wnd);
 }
 
 // The window's own visible flag (IsWindowVisible() is also false while the taskbar itself is hidden).
@@ -885,7 +974,7 @@ POINT DraggedClientPos(HWND bar, const RECT& r, SIZE size, bool vertical) {
 // the clock, centred in the bar's width, like the primary strip does.
 void PositionMirror(Mirror& m) {
     RECT bar{};
-    if (!GetWindowRect(m.bar, &bar)) { HideMirror(m); return; }
+    if ((g_winRust && !IsTaskbarShown(m.bar)) || !GetWindowRect(m.bar, &bar)) { HideMirror(m); return; }
     bool v = IsVertical(bar);
     const bool rtl = (GetWindowLongW(m.bar, GWL_EXSTYLE) & WS_EX_LAYOUTRTL) != 0;
     if (rtl && v) { HideMirror(m); return; }  // a vertical right-to-left bar is not handled
@@ -906,10 +995,11 @@ void PositionMirror(Mirror& m) {
         g_dpiBar = nullptr;
         POINT p = DraggedClientPos(m.bar, dragged, m.size, v);
         int along = v ? p.y : p.x;
-        bool covered = widget::CoveredByOthers(m.wnd);
-        if (!covered && Shown(m.wnd) && along == m.lastLeft) return;
+        bool covered = StripCovered(m.wnd, m.bar);
+        if (!covered && Shown(m.wnd) && along == m.lastLeft && (!g_winRust || EqualRect(&bar, &m.lastBar))) return;
         m.lastLeft = along;
-        SetWindowPos(m.wnd, HWND_TOP, p.x, p.y, m.size.cx, m.size.cy, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        m.lastBar = bar;
+        PlaceBarStrip(m.wnd, m.bar, p.x, p.y, m.size.cx, m.size.cy);
         return;
     }
     int length = v ? m.size.cy : m.size.cx;  // the strip's size along the bar
@@ -959,10 +1049,11 @@ void PositionMirror(Mirror& m) {
         POINT p{ left + length, bar.top };
         ScreenToClient(m.bar, &p);
         int along = p.x;
-        bool covered = widget::CoveredByOthers(m.wnd);
-        if (!covered && Shown(m.wnd) && along == m.lastLeft) return;
+        bool covered = StripCovered(m.wnd, m.bar);
+        if (!covered && Shown(m.wnd) && along == m.lastLeft && (!g_winRust || EqualRect(&bar, &m.lastBar))) return;
         m.lastLeft = along;
-        SetWindowPos(m.wnd, HWND_TOP, p.x, 0, m.size.cx, m.size.cy, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        m.lastBar = bar;
+        PlaceBarStrip(m.wnd, m.bar, p.x, 0, m.size.cx, m.size.cy);
         return;
     }
     // StartAllBack can put a full notification area on each secondary taskbar.
@@ -974,9 +1065,9 @@ void PositionMirror(Mirror& m) {
         Hi(tr, !v) > Lo(bar, !v) && Lo(tr, !v) < Hi(bar, !v)) {
         right = Lo(tr, v);
         known = true;
-    } else if (IsDisplayFusionTaskbar(m.bar)) {
-        // DisplayFusion draws its buttons and clock itself (no child windows to measure): stay clear of the
-        // clock and "show desktop" area at the end of the bar (the SecondaryTaskbarOffset value fine-tunes it).
+    } else if (g_winRust || IsDisplayFusionTaskbar(m.bar)) {
+        // WinRust topbar_second and DisplayFusion draw their buttons and clock themselves (no child windows to
+        // measure): stay clear of the clock area at the end of the bar (TaskbarOffset / SecondaryTaskbarOffset fine-tune it).
         right = Hi(bar, v) - Px(v ? 72 : 96);
         known = true;
     } else if (!IsXamlTaskbar(m.bar)) {  // Windows 10: the clock is a real child window (absent when it is turned off)
@@ -1017,13 +1108,14 @@ void PositionMirror(Mirror& m) {
     POINT p = v ? POINT{ bar.left, left } : POINT{ left, bar.top };
     ScreenToClient(m.bar, &p);
     int along = v ? p.y : p.x;
-    bool covered = widget::CoveredByOthers(m.wnd);
-    if (!covered && Shown(m.wnd) && along == m.lastLeft) return;
+    bool covered = StripCovered(m.wnd, m.bar);
+    if (!covered && Shown(m.wnd) && along == m.lastLeft && (!g_winRust || EqualRect(&bar, &m.lastBar))) return;
     m.lastLeft = along;
+    m.lastBar = bar;
     RECT client{};
     GetClientRect(m.bar, &client);
     int x = v ? (int)std::max<LONG>(0, (client.right - m.size.cx) / 2) : p.x;
-    SetWindowPos(m.wnd, HWND_TOP, x, v ? p.y : 0, m.size.cx, m.size.cy, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    PlaceBarStrip(m.wnd, m.bar, x, v ? p.y : 0, m.size.cx, m.size.cy);
 }
 
 // The summary text is the strip's window name, so screen readers still read the levels.
@@ -1032,6 +1124,16 @@ void SetSummary(HWND w) {
 }
 
 void DestroyMirror(Mirror& m) {
+    if (m.wnd && m.wnd == g_dragWnd) {
+        g_pressed = g_dragging = g_dragFloat = false;
+        g_dragWnd = nullptr;
+        DestroyGhost();
+    }
+    if (m.wnd) HideCardFor(m.wnd);
+    if (m.orderGuard) {
+        m.orderGuard->Stop();
+        m.orderGuard.reset();
+    }
     if (m.wnd && IsWindow(m.wnd)) DestroyWindow(m.wnd);
     m.wnd = nullptr;
 }
@@ -1076,8 +1178,26 @@ std::vector<HWND> DisplayFusionTaskbars(bool always = false) {
     return out;
 }
 
+HWND ExplorerTaskbar();
+bool FindWinRustHost(HWND& barOut, HWND& trayHostOut);
+
 std::vector<HWND> SecondaryTaskbars() {
     std::vector<HWND> out;
+    HWND wrBar = nullptr, wrTray = nullptr;
+    if (g_winRust || (!ExplorerTaskbar() && FindWinRustHost(wrBar, wrTray))) {
+        DWORD wrPid = 0;
+        if (g_winRust && g_taskbar) GetWindowThreadProcessId(g_taskbar, &wrPid);
+        else if (wrBar) GetWindowThreadProcessId(wrBar, &wrPid);
+        for (HWND t = FindWindowExW(nullptr, nullptr, L"topbar_second", nullptr); t;
+             t = FindWindowExW(nullptr, t, L"topbar_second", nullptr)) {
+            DWORD pid = 0;
+            GetWindowThreadProcessId(t, &pid);
+            RECT r{};
+            if (wrPid && pid == wrPid && GetWindowRect(t, &r) && r.right - r.left >= 8 && r.bottom - r.top >= 8)
+                out.push_back(t);
+        }
+        return out;
+    }
     for (HWND t = FindWindowExW(nullptr, nullptr, L"Shell_SecondaryTrayWnd", nullptr); t;
          t = FindWindowExW(nullptr, t, L"Shell_SecondaryTrayWnd", nullptr)) {
         if (IsWindowVisible(t)) out.push_back(t);  // horizontal or vertical: PositionMirror handles both
@@ -1191,18 +1311,25 @@ void SyncMirrors() {
         if (std::any_of(g_mirrors.begin(), g_mirrors.end(), [b](const Mirror& m) { return m.bar == b; })) continue;
         Mirror m;
         m.bar = b;
-        m.wnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_NOACTIVATE, kClass, L"", WS_CHILD | WS_CLIPSIBLINGS, 0, 0, 1, 1, b, nullptr,
-                                g_inst, nullptr);
+        m.wnd = g_winRust
+                    ? CreateWindowExW(WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST, kClass, L"", WS_POPUP, 0, 0,
+                                      1, 1, nullptr, nullptr, g_inst, nullptr)
+                    : CreateWindowExW(WS_EX_LAYERED | WS_EX_NOACTIVATE, kClass, L"", WS_CHILD | WS_CLIPSIBLINGS, 0, 0, 1, 1, b, nullptr,
+                                      g_inst, nullptr);
         if (!m.wnd) continue;
         SetSummary(m.wnd);
-        g_mirrors.push_back(m);
+        if (g_winRust) {
+            m.orderGuard = std::make_unique<FinderOrderGuard>();
+            m.orderGuard->Start(m.wnd, m.bar);
+        }
+        g_mirrors.push_back(std::move(m));
         PaintMirror(g_mirrors.back());
     }
-    if (g_wnd) {
+    if (g_wnd && !g_winRust) {
         RemoveStrayStrips(g_taskbar);
         for (HWND b : all) RemoveStrayStrips(b);
     }
-    SetMeasureMirrors(!g_mirrors.empty());
+    SetMeasureMirrors(!g_winRust && !g_mirrors.empty());
     for (auto& m : g_mirrors) PositionMirror(m);
 }
 
@@ -1285,6 +1412,12 @@ void PlaceFloat() {
 }
 
 void DestroyFloat() {
+    if (g_float && g_float == g_dragWnd) {
+        g_pressed = g_dragging = g_dragFloat = false;
+        g_dragWnd = nullptr;
+        DestroyGhost();
+    }
+    if (g_float) HideCardFor(g_float);
     if (g_float && IsWindow(g_float)) DestroyWindow(g_float);
     g_float = nullptr;
     g_floatSize = {};
@@ -1326,8 +1459,9 @@ int g_cardItem = -1;   // device shown in the card; -1 = hidden, kCardMessage = 
 HWND g_cardStrip;      // strip the card was opened from (primary or a mirror)
 constexpr int kCardMessage = -2;
 constexpr UINT_PTR kCardTimer = 1;
-constexpr UINT_PTR kFinderTimer = 3;  // MyFinder: follow the bar every 125 ms
+constexpr UINT_PTR kFinderTimer = 3;  // MyFinder / WinRust: follow the bar every 125 ms
 constexpr UINT_PTR kMotionTimer = 2;  // the charging glyph, and the scenes of the Pixel and Christmas styles
+constexpr UINT_PTR kDragTimer = 4;    // WinRust / floating popups: track drag outside a WS_EX_NOACTIVATE window
 constexpr UINT kCardDelayMs = 400;
 const wchar_t* kCardClass = L"WirelessBatteryCard";
 
@@ -1357,6 +1491,12 @@ void HideCard() {
     UpdateMotion();
 }
 
+void HideCardFor(HWND strip) {
+    if (g_cardStrip == strip) HideCard();
+}
+
+HWND StripBar(HWND h);
+
 void ShowCard(HWND strip, int item) {
     const auto* rects = RectsOf(strip);
     bool message = item == kCardMessage;
@@ -1377,7 +1517,7 @@ void ShowCard(HWND strip, int item) {
                                  WS_POPUP, 0, 0, 1, 1, g_notify, nullptr, g_inst, nullptr);
         if (!g_card) return;
     }
-    HWND bar = strip == g_float ? g_float : GetParent(strip);  // floating: the card goes above or below the strip itself
+    HWND bar = strip == g_float ? g_float : (StripBar(strip) ? StripBar(strip) : GetParent(strip));  // floating: the card goes above or below the strip itself
     g_dpiBar = bar;  // Px() at the DPI of the monitor the strip is on
 
     RECT body{};
@@ -1504,7 +1644,7 @@ HWND TaskbarAt(POINT pt) {
     bars.insert(bars.begin(), g_taskbar);
     for (HWND b : bars) {
         RECT r{};
-        if (b && IsWindowVisible(b) && GetWindowRect(b, &r) && PtInRect(&r, pt)) return b;
+        if (b && IsTaskbarShown(b) && GetWindowRect(b, &r) && PtInRect(&r, pt)) return b;
     }
     return nullptr;
 }
@@ -1578,7 +1718,10 @@ bool HoldOnTaskbar(POINT& c) {
     return true;
 }
 
-bool CtrlDown() { return (GetKeyState(VK_CONTROL) & 0x8000) != 0; }
+bool CtrlDown() { return (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0; }
+bool PrimaryMouseDown() {
+    return (GetAsyncKeyState(GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON) & 0x8000) != 0;
+}
 
 // The floating strip follows the mouse, kept inside the work area of the monitor under it. A taskbar strip's copy
 // slides along the taskbar it is over (or was last over), kept inside it; with Ctrl held it follows the mouse
@@ -1692,15 +1835,22 @@ void Drop(bool commit) {
 LRESULT CALLBACK WidgetProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
         case WM_LBUTTONDOWN:
+            g_droppedWnd = nullptr;
             if (CanDrag(h)) {
                 g_pressed = true;
+                g_dragWnd = h;
                 GetCursorPos(&g_pressAt);
                 SetCapture(h);
+                // Top-level WS_EX_NOACTIVATE popups (WinRust and floating strips) are not foreground, so Win32
+                // SetCapture stops delivering mouse events once the cursor leaves the strip; poll while held.
+                if (g_winRust || h == g_float) SetTimer(h, kDragTimer, 16, nullptr);
             }
             return 0;
         case WM_CAPTURECHANGED:
-            if (g_dragging && (HWND)lp != h) Drop(false);  // capture taken away (Esc, another window): stays where it was
-            g_pressed = false;
+            if (!g_winRust && h != g_float) {
+                if (g_dragging && (HWND)lp != h) Drop(false);  // capture taken away (Esc, another window): stays where it was
+                g_pressed = false;
+            }
             return 0;
         case WM_MOUSEMOVE: {
             if (g_pressed) {
@@ -1741,6 +1891,46 @@ LRESULT CALLBACK WidgetProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 Animate();
             } else if (wp == kFinderTimer) {
                 widget::Reposition();
+            } else if (wp == kDragTimer) {
+                if (g_dragWnd != h || (!g_pressed && !g_dragging)) {
+                    KillTimer(h, kDragTimer);
+                    return 0;
+                }
+                const bool down = PrimaryMouseDown();
+                const bool esc = (GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0;
+                POINT c{};
+                GetCursorPos(&c);
+                if (esc) {
+                    KillTimer(h, kDragTimer);
+                    const bool dragged = g_dragging;
+                    g_pressed = false;
+                    g_dragWnd = nullptr;
+                    if (dragged) {
+                        g_droppedWnd = h;
+                        g_droppedAt = GetTickCount64();
+                        Drop(false);
+                    }
+                    if (GetCapture() == h) ReleaseCapture();
+                    return 0;
+                }
+                if (down) {
+                    if (g_pressed && !g_dragging &&
+                        (abs(c.x - g_pressAt.x) > GetSystemMetrics(SM_CXDRAG) ||
+                         abs(c.y - g_pressAt.y) > GetSystemMetrics(SM_CYDRAG)))
+                        BeginDrag(h);
+                    if (g_dragging) DragTo(c);
+                } else {
+                    KillTimer(h, kDragTimer);
+                    const bool dragged = g_dragging;
+                    g_pressed = false;
+                    g_dragWnd = nullptr;
+                    if (dragged) {
+                        g_droppedWnd = h;
+                        g_droppedAt = GetTickCount64();
+                        Drop(true);
+                    }
+                    if (GetCapture() == h) ReleaseCapture();
+                }
             }
             return 0;
         case WM_MOUSELEAVE:
@@ -1753,12 +1943,16 @@ LRESULT CALLBACK WidgetProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_LBUTTONUP:
         case WM_RBUTTONUP: {
             KillTimer(h, kCardTimer);
+            KillTimer(h, kDragTimer);
             HideCard();
             bool dragged = g_dragging;
             g_pressed = false;
+            g_dragWnd = nullptr;
             if (dragged) Drop(msg == WM_LBUTTONUP);  // a drag is not a click
             if (msg == WM_LBUTTONUP && GetCapture() == h) ReleaseCapture();
-            if (!dragged) {
+            const bool timerDropped = msg == WM_LBUTTONUP && g_droppedWnd == h && GetTickCount64() - g_droppedAt < 250;
+            if (timerDropped) g_droppedWnd = nullptr;
+            if (!dragged && !timerDropped) {
                 // A device reports 1 + its index; an item with its own clickId (the microphone) reports that.
                 WPARAM id = 0;
                 if (msg == WM_LBUTTONUP) {
@@ -1774,18 +1968,18 @@ LRESULT CALLBACK WidgetProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         }
         case WM_MOUSEACTIVATE:
             return MA_NOACTIVATE;
-        // MyFinder's strip is a top-level popup: keep it a plain clickable field.
+        // Top-level popups (MyFinder and WinRust): keep them plain clickable fields and ignore Show Desktop hides.
         case WM_SHOWWINDOW:
-            if (g_myFinder && lp != 0) return 0;
+            if ((g_myFinder || g_winRust) && lp != 0) return 0;
             break;
         case WM_NCHITTEST:
-            if (g_myFinder) return HTCLIENT;
+            if (g_myFinder || g_winRust) return HTCLIENT;
             break;
         case WM_NCLBUTTONDBLCLK:
-            if (g_myFinder) return 0;
+            if (g_myFinder || g_winRust) return 0;
             break;
         case WM_SYSCOMMAND:
-            if (g_myFinder) {
+            if (g_myFinder || g_winRust) {
                 auto command = wp & 0xfff0;
                 if (command == SC_MAXIMIZE || command == SC_MINIMIZE || command == SC_RESTORE || command == SC_MOVE ||
                     command == SC_SIZE)
@@ -1799,15 +1993,65 @@ LRESULT CALLBACK WidgetProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     return DefWindowProcW(h, msg, wp, lp);
 }
 
-// Explorer's primary taskbar. Programs that host the notification area themselves (RustyFiles' dock
-// with its tray host) create another top-level window of class Shell_TrayWnd in front of Explorer's,
-// so the first one FindWindow returns may not be the taskbar. Explorer's is the one with the
-// notification area (TrayNotifyWnd) inside.
+// Explorer's visible primary taskbar. Programs that host the notification area themselves (WinRust's topbar,
+// RustyFiles' dock) create another top-level window of class Shell_TrayWnd in front of Explorer's, often hidden.
 HWND ExplorerTaskbar() {
     for (HWND t = FindWindowExW(nullptr, nullptr, L"Shell_TrayWnd", nullptr); t;
          t = FindWindowExW(nullptr, t, L"Shell_TrayWnd", nullptr))
-        if (FindWindowExW(t, nullptr, L"TrayNotifyWnd", nullptr)) return t;
+        if (FindWindowExW(t, nullptr, L"TrayNotifyWnd", nullptr) && IsTaskbarShown(t)) return t;
     return nullptr;
+}
+
+HWND FindWinRustTrayHost(DWORD topbarPid) {
+    for (HWND t = FindWindowExW(nullptr, nullptr, L"Shell_TrayWnd", nullptr); t;
+         t = FindWindowExW(nullptr, t, L"Shell_TrayWnd", nullptr)) {
+        DWORD pid = 0;
+        GetWindowThreadProcessId(t, &pid);
+        if (pid == topbarPid) return t;
+    }
+    return nullptr;
+}
+
+bool FindWinRustHost(HWND& barOut, HWND& trayHostOut) {
+    barOut = trayHostOut = nullptr;
+    HWND fallbackBar = nullptr, fallbackTray = nullptr;
+    HWND shownBar = nullptr, shownTray = nullptr;
+    HMONITOR mainMon = MonitorFromPoint(POINT{ 0, 0 }, MONITOR_DEFAULTTOPRIMARY);
+    for (HWND w = FindWindowExW(nullptr, nullptr, L"topbar", nullptr); w;
+         w = FindWindowExW(nullptr, w, L"topbar", nullptr)) {
+        DWORD pid = 0;
+        GetWindowThreadProcessId(w, &pid);
+        if (!pid) continue;
+        HWND trayHost = FindWinRustTrayHost(pid);
+        if (!trayHost) continue;
+        if (!fallbackBar) fallbackBar = w, fallbackTray = trayHost;
+        if (IsTaskbarShown(w)) {
+            if (!shownBar || MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST) == mainMon) {
+                shownBar = w;
+                shownTray = trayHost;
+                if (MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST) == mainMon) break;
+            }
+        }
+    }
+    barOut = shownBar ? shownBar : fallbackBar;
+    trayHostOut = shownBar ? shownTray : fallbackTray;
+    return barOut != nullptr;
+}
+
+bool WinRustTrayRect(HWND bar, RECT& tr) {
+    if (!g_winRust || !bar || bar != g_taskbar) return false;
+    if (!g_winRustTrayHost || !IsWindow(g_winRustTrayHost)) {
+        DWORD pid = 0;
+        GetWindowThreadProcessId(bar, &pid);
+        g_winRustTrayHost = pid ? FindWinRustTrayHost(pid) : nullptr;
+    }
+    if (!g_winRustTrayHost) return false;
+    HWND tray = FindWindowExW(g_winRustTrayHost, nullptr, L"TrayNotifyWnd", nullptr);
+    RECT br{};
+    if (!tray || !GetWindowRect(tray, &tr) || !GetWindowRect(bar, &br)) return false;
+    if (tr.right <= tr.left || tr.bottom <= tr.top) return false;
+    if (tr.right <= br.left || tr.left >= br.right || tr.bottom <= br.top || tr.top >= br.bottom) return false;
+    return true;
 }
 
 // Docks such as MyDockFinder can hide Shell_TrayWnd via cloak, zero alpha or moving it off-screen
@@ -1869,11 +2113,29 @@ wchar_t DeviceGlyph(DeviceKind kind, bool bluetooth) { return Glyph(kind, blueto
 
 bool Create(HINSTANCE inst, HWND notifyWnd, UINT clickMsg, UINT hoverMsg, bool lightTheme) {
     Destroy();
-    g_taskbar = g_myFinder ? FindMyFinderBar() : ExplorerTaskbar();
+    g_winRust = false;
+    g_winRustTrayHost = nullptr;
+    if (g_myFinder) {
+        g_taskbar = FindMyFinderBar();
+    } else {
+        g_taskbar = ExplorerTaskbar();
+        if (!g_taskbar) {
+            HWND wrBar = nullptr, wrTray = nullptr;
+            RECT wrRect{};
+            if (FindWinRustHost(wrBar, wrTray) && GetWindowRect(wrBar, &wrRect) &&
+                wrRect.right - wrRect.left >= 8 && wrRect.bottom - wrRect.top >= 8) {
+                g_taskbar = wrBar;
+                g_winRustTrayHost = wrTray;
+                g_winRust = true;
+            }
+        }
+    }
     // A taskbar that another program has hidden (e.g. a dock that replaces it) would carry the strip
     // out of sight: report failure so the caller shows tray icons instead, and tries again later.
-    if (!g_taskbar || (!g_myFinder && !IsTaskbarShown(g_taskbar))) {
+    if (!g_taskbar || (!g_myFinder && !g_winRust && !IsTaskbarShown(g_taskbar))) {
         g_taskbar = nullptr;
+        g_winRust = false;
+        g_winRustTrayHost = nullptr;
         return false;
     }
     RECT tb;
@@ -1881,7 +2143,7 @@ bool Create(HINSTANCE inst, HWND notifyWnd, UINT clickMsg, UINT hoverMsg, bool l
     g_vertical = tb.bottom - tb.top > tb.right - tb.left;  // left / right taskbar: devices stacked in a column
     // Windows 11's taskbar is a XAML island; on Windows 10 the task buttons live in ReBarWindow32
     // and have to be narrowed so they never slide under the widget.
-    g_beforeXaml = !g_myFinder && !FindWindowExW(g_taskbar, nullptr, kXamlBridge, nullptr);
+    g_beforeXaml = !g_myFinder && !g_winRust && !FindWindowExW(g_taskbar, nullptr, kXamlBridge, nullptr);
     g_rebar = !g_beforeXaml
                   ? nullptr
                   : FindWindowExW(g_taskbar, nullptr, L"ReBarWindow32", nullptr);
@@ -1900,10 +2162,13 @@ bool Create(HINSTANCE inst, HWND notifyWnd, UINT clickMsg, UINT hoverMsg, bool l
         wc.lpszClassName = kClass;
         registered = RegisterClassExW(&wc) != 0;
     }
-    DWORD exStyle = WS_EX_NOACTIVATE | (g_myFinder ? WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP : WS_EX_LAYERED);
-    DWORD style = g_myFinder ? WS_POPUP : WS_CHILD | WS_CLIPSIBLINGS;
-    g_wnd = CreateWindowExW(exStyle, kClass, L"", style, 0, 0, 1, 1, g_myFinder ? nullptr : g_taskbar, nullptr, inst, nullptr);
-    if (!g_wnd) { g_taskbar = nullptr; return false; }
+    const bool popup = g_myFinder || g_winRust;
+    DWORD exStyle = WS_EX_NOACTIVATE |
+                    (g_myFinder ? (WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP)
+                                : g_winRust ? (WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST) : WS_EX_LAYERED);
+    DWORD style = popup ? WS_POPUP : WS_CHILD | WS_CLIPSIBLINGS;
+    g_wnd = CreateWindowExW(exStyle, kClass, L"", style, 0, 0, 1, 1, popup ? nullptr : g_taskbar, nullptr, inst, nullptr);
+    if (!g_wnd) { g_taskbar = nullptr; g_winRust = false; g_winRustTrayHost = nullptr; return false; }
     if (g_myFinder) {
         g_compositionReady = g_composition.Initialize(g_wnd);
         if (!g_compositionReady) {
@@ -1914,16 +2179,27 @@ bool Create(HINSTANCE inst, HWND notifyWnd, UINT clickMsg, UINT hoverMsg, bool l
                                             WINEVENT_OUTOFCONTEXT);
         g_finderForegroundHook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr, FinderOrderEvent,
                                                  0, 0, WINEVENT_OUTOFCONTEXT);
+    } else if (g_winRust) {
+        DWORD wrPid = 0;
+        GetWindowThreadProcessId(g_taskbar, &wrPid);
+        if (wrPid)
+            g_finderOrderHook = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_LOCATIONCHANGE, nullptr, FinderOrderEvent, wrPid, 0,
+                                                WINEVENT_OUTOFCONTEXT);
+        g_finderForegroundHook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr, FinderOrderEvent,
+                                                 0, 0, WINEVENT_OUTOFCONTEXT);
     }
 
     SetSummary(g_wnd);
-    if (!g_myFinder) WatchWidgetsButton(g_taskbar);
+    if (!popup) WatchWidgetsButton(g_taskbar);
     g_lastDpi = Dpi();
     Paint();
     g_lastW = -1;
     if (g_myFinder) {
         g_orderGuard.Start(g_wnd, g_taskbar);
         WatchFinder(g_taskbar);
+        SetTimer(g_wnd, kFinderTimer, 125, nullptr);
+    } else if (g_winRust) {
+        g_orderGuard.Start(g_wnd, g_taskbar);
         SetTimer(g_wnd, kFinderTimer, 125, nullptr);
     }
     Reposition();  // shows the strip once it is drawn and placed; it stays hidden until then
@@ -1932,6 +2208,9 @@ bool Create(HINSTANCE inst, HWND notifyWnd, UINT clickMsg, UINT hoverMsg, bool l
 
 void Destroy() {
     g_lastValidFinderPlacement = 0;
+    g_pressed = g_dragging = g_dragFloat = false;
+    g_dragWnd = g_dragBar = g_overBar = nullptr;
+    DestroyGhost();
     g_orderGuard.Stop();
     if (g_finderOrderHook) UnhookWinEvent(g_finderOrderHook);
     if (g_finderForegroundHook) UnhookWinEvent(g_finderForegroundHook);
@@ -1962,6 +2241,8 @@ void Destroy() {
     if (g_wnd) { DestroyWindow(g_wnd); g_wnd = nullptr; }
     g_motion = 0;  // its timer went with the window
     g_taskbar = nullptr;
+    g_winRust = false;
+    g_winRustTrayHost = nullptr;
     g_hover = false;
     g_painted = false;
     g_size = {};
@@ -1977,6 +2258,11 @@ bool Alive() {
             HWND better = FindMyFinderBar();
             if (better && better != g_taskbar) return false;
         }
+        return true;
+    }
+    if (g_winRust) {
+        // Switch back to Explorer automatically if its taskbar becomes visible again.
+        if (ExplorerTaskbar()) return false;
         return true;
     }
     // The strip is a child of Explorer's taskbar, so it is invisible whenever the taskbar is hidden
@@ -2229,7 +2515,22 @@ std::vector<RECT> OtherAppWidgets(HWND taskbar, const RECT& bar, bool vertical) 
 
 int StepPastOtherWidgets(int edge, const RECT& bar, bool vertical, bool rtl) {
     if (!g_makeRoom || !g_wnd) return edge;
-    std::vector<RECT> others = OtherAppWidgets(g_taskbar, bar, vertical);
+    static std::vector<RECT> cachedOthers;
+    static HWND cachedBar = nullptr;
+    static RECT cachedRect{};
+    static bool cachedVertical = false;
+    static ULONGLONG cachedAt = 0;
+    const ULONGLONG now = GetTickCount64();
+    const bool reuse = g_winRust && cachedBar == g_taskbar && EqualRect(&cachedRect, &bar) &&
+                       cachedVertical == vertical && now - cachedAt < 1000;
+    if (!reuse) {
+        cachedOthers = OtherAppWidgets(g_taskbar, bar, vertical);
+        cachedBar = g_taskbar;
+        cachedRect = bar;
+        cachedVertical = vertical;
+        cachedAt = now;
+    }
+    const std::vector<RECT>& others = cachedOthers;
     for (int pass = 0; pass < 8; pass++) {
         bool moved = false;
         for (const RECT& r : others) {
@@ -2250,12 +2551,27 @@ int StepPastOtherWidgets(int edge, const RECT& bar, bool vertical, bool rtl) {
 }
 
 std::wstring MonitorIdAt(POINT pt) {
+    if (HWND bar = TaskbarAt(pt)) return MonitorId(bar);
     HWND under = GetAncestor(WindowFromPoint(pt), GA_ROOT);
     wchar_t cls[32] = {};
     if (!under || !GetClassNameW(under, cls, ARRAYSIZE(cls))) return L"";
-    if (wcscmp(cls, L"Shell_TrayWnd") && wcscmp(cls, L"Shell_SecondaryTrayWnd") && !(g_displayFusion && IsDisplayFusionTaskbar(under)))
+    if (wcscmp(cls, L"Shell_TrayWnd") && wcscmp(cls, L"Shell_SecondaryTrayWnd") &&
+        wcscmp(cls, L"topbar") && wcscmp(cls, L"topbar_second") &&
+        !(g_displayFusion && IsDisplayFusionTaskbar(under)))
         return L"";
     return MonitorId(under);
+}
+
+bool TaskbarRectAt(POINT pt, RECT& out) {
+    if (HWND bar = TaskbarAt(pt)) return GetWindowRect(bar, &out) != FALSE;
+    HWND under = GetAncestor(WindowFromPoint(pt), GA_ROOT);
+    wchar_t cls[32] = {};
+    if (!under || !GetClassNameW(under, cls, ARRAYSIZE(cls))) return false;
+    if (!wcscmp(cls, L"Shell_TrayWnd") || !wcscmp(cls, L"Shell_SecondaryTrayWnd") ||
+        !wcscmp(cls, L"topbar") || !wcscmp(cls, L"topbar_second") ||
+        (g_displayFusion && IsDisplayFusionTaskbar(under)))
+        return GetWindowRect(under, &out) != FALSE;
+    return false;
 }
 
 int TaskbarCount() { return 1 + (int)SecondaryTaskbars().size(); }
@@ -2318,6 +2634,12 @@ bool Reposition() {
             SetWindowPos(g_wnd, above, origin.x, origin.y, g_size.cx, g_size.cy, flags);
         return true;
     }
+    if (g_winRust && !IsTaskbarShown(g_taskbar)) {
+        if (IsWindowVisible(g_wnd)) ShowWindow(g_wnd, SW_HIDE);
+        HideCardFor(g_wnd);
+        g_lastW = -1;
+        return true;
+    }
     RECT bar{}, client{};
     if (!GetWindowRect(g_taskbar, &bar) || !GetClientRect(g_taskbar, &client)) return true;
     int clientW = client.right - client.left, clientH = client.bottom - client.top;
@@ -2350,19 +2672,23 @@ bool Reposition() {
             ScreenToClient(g_taskbar, &tl);
             if (tl.x + (rr.right - rr.left) > p.x && p.x > tl.x) MoveWindow(g_rebar, tl.x, tl.y, p.x - tl.x, rr.bottom - rr.top, TRUE);
         }
-        bool covered = CoveredByOthers(g_wnd);
+        bool covered = StripCovered(g_wnd, g_taskbar);
         const int len = vertical ? g_size.cy : g_size.cx;
         if (!covered && Shown(g_wnd) && EqualRect(&bar, &g_lastBar) && g_lastW == len && g_lastLeft == along) return true;
         g_lastBar = bar;
         g_lastTray = RECT{};
         g_lastW = len;
         g_lastLeft = along;
-        SetWindowPos(g_wnd, HWND_TOP, p.x, p.y, g_size.cx, g_size.cy, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        PlaceBarStrip(g_wnd, g_taskbar, p.x, p.y, g_size.cx, g_size.cy);
         return true;
     }
-    HWND tray = FindWindowExW(g_taskbar, nullptr, L"TrayNotifyWnd", nullptr);
     RECT tr{};
-    if (!tray || !GetWindowRect(tray, &tr)) return true;
+    if (g_winRust) {
+        if (!WinRustTrayRect(g_taskbar, tr)) return true;
+    } else {
+        HWND tray = FindWindowExW(g_taskbar, nullptr, L"TrayNotifyWnd", nullptr);
+        if (!tray || !GetWindowRect(tray, &tr)) return true;
+    }
     if (tr.right <= tr.left || tr.bottom <= tr.top) return true;
     if (tr.right <= bar.left || tr.left >= bar.right || tr.bottom <= bar.top || tr.top >= bar.bottom)
         return true;
@@ -2418,7 +2744,7 @@ bool Reposition() {
             if (tl.y < top && tl.y + (rr.bottom - rr.top) > top)
                 MoveWindow(g_rebar, tl.x, tl.y, rr.right - rr.left, top - tl.y, TRUE);
         }
-        bool covered = CoveredByOthers(g_wnd);
+        bool covered = StripCovered(g_wnd, g_taskbar);
         if (!covered && Shown(g_wnd) && EqualRect(&tr, &g_lastTray) && EqualRect(&bar, &g_lastBar) &&
             g_lastW == g_size.cy && g_lastLeft == top)
             return true;
@@ -2426,7 +2752,7 @@ bool Reposition() {
         g_lastBar = bar;
         g_lastW = g_size.cy;
         g_lastLeft = top;
-        SetWindowPos(g_wnd, HWND_TOP, left, top, g_size.cx, g_size.cy, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        PlaceBarStrip(g_wnd, g_taskbar, left, top, g_size.cx, g_size.cy);
         return true;
     }
     ReserveBottom(0);  // the taskbar was moved from a vertical edge to a horizontal one
@@ -2514,8 +2840,8 @@ bool Reposition() {
             MoveWindow(g_rebar, tl.x, tl.y, left - tl.x, rr.bottom - rr.top, TRUE);
     }
 
-    // Keep us above the taskbar's own content (our sibling windows).
-    bool covered = CoveredByOthers(g_wnd);
+    // Keep us above the taskbar's own content (our sibling windows, or WinRust's topbar).
+    bool covered = StripCovered(g_wnd, g_taskbar);
     if (!covered && Shown(g_wnd) && EqualRect(&tr, &g_lastTray) && EqualRect(&bar, &g_lastBar) &&
         EqualRect(&wb, &g_lastWidgets) && g_lastW == g_size.cx && g_lastLeft == left)
         return true;
@@ -2524,7 +2850,7 @@ bool Reposition() {
     g_lastBar = bar;
     g_lastW = g_size.cx;
     g_lastLeft = left;
-    SetWindowPos(g_wnd, HWND_TOP, left, 0, g_size.cx, g_size.cy, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    PlaceBarStrip(g_wnd, g_taskbar, left, 0, g_size.cx, g_size.cy);
     return true;
 }
 
@@ -2567,10 +2893,19 @@ bool ReadBar(HWND bar, strip_place::Taskbar& out, bool withStrips) {
     const UINT dpi = GetDpiForWindow(bar);
     const int endInset = MulDiv(8, dpi ? (int)dpi : 96, 96);
     const int barEnd = v ? br.bottom - endInset : out.rtl ? br.left + endInset : br.right - endInset;
-    // The notification area: a real window on the main taskbar (and on StartAllBack's secondary ones).
+    // The notification area: a real window on the main taskbar (and on StartAllBack's secondary ones), or
+    // WinRust topbar's hidden Shell_TrayWnd\TrayNotifyWnd proxy.
     HWND tray = FindWindowExW(bar, nullptr, L"TrayNotifyWnd", nullptr);
     RECT tr{};
-    if (tray && IsWindowVisible(tray) && GetWindowRect(tray, &tr) && tr.right > tr.left && tr.bottom > tr.top) {
+    if (g_winRust) {
+        if (bar == g_taskbar && WinRustTrayRect(bar, tr)) {
+            out.hasTray = true;
+            out.tray = conv(tr);
+        } else if (bar != g_taskbar) {
+            const int margin = MulDiv(v ? 72 : 96, dpi ? (int)dpi : 96, 96);
+            trayFrom(v ? br.bottom - margin : out.rtl ? br.left + margin : br.right - margin);
+        }
+    } else if (tray && IsWindowVisible(tray) && GetWindowRect(tray, &tr) && tr.right > tr.left && tr.bottom > tr.top) {
         out.hasTray = true;
         out.tray = conv(tr);
     } else if (!IsXamlTaskbar(bar)) {  // Windows 10 secondary taskbar: the clock is a child window (absent when off)
@@ -2608,6 +2943,14 @@ bool ReadBar(HWND bar, strip_place::Taskbar& out, bool withStrips) {
         if (start && IsWindowVisible(start) && GetWindowRect(start, &sr) && sr.right > sr.left) out.others.push_back(conv(sr));
     }
     // The battery strip (or its copy on this monitor's taskbar), and other apps' widgets while "Make room" is on.
+    if (withStrips && g_winRust) {
+        RECT r{};
+        if (bar == g_taskbar && g_wnd && IsWindowVisible(g_wnd) && GetWindowRect(g_wnd, &r) && r.right > r.left)
+            out.others.push_back(conv(r));
+        for (const auto& m : g_mirrors)
+            if (m.bar == bar && m.wnd && IsWindowVisible(m.wnd) && GetWindowRect(m.wnd, &r) && r.right > r.left)
+                out.others.push_back(conv(r));
+    }
     for (HWND c = withStrips ? FindWindowExW(bar, nullptr, kClass, nullptr) : nullptr; c; c = FindWindowExW(bar, c, kClass, nullptr)) {
         RECT r{};
         if (IsWindowVisible(c) && GetWindowRect(c, &r) && r.right > r.left) out.others.push_back(conv(r));
@@ -2635,7 +2978,12 @@ bool HasDraggedSpot() { return LoadAlong() >= 0; }
 
 const std::wstring& MonitorChoice() { return g_choice; }
 
-std::vector<HWND> OtherTaskbars() { return SecondaryTaskbars(); }
+std::vector<HWND> OtherTaskbars() {
+    // Now Playing still attaches as WS_CHILD and cannot parent to WinRust's elevated topbar_second.
+    HWND wrBar = nullptr, wrTray = nullptr;
+    if (g_winRust || (!ExplorerTaskbar() && FindWinRustHost(wrBar, wrTray))) return {};
+    return SecondaryTaskbars();
+}
 
 std::wstring MonitorIdOf(HMONITOR mon) { return MonitorId(mon); }
 
