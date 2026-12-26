@@ -8,6 +8,12 @@
 // lack of a heartbeat is NOT proof of disconnection. Zero is an uninitialised cache.
 // Only read-state transactions; no settings, pairing or firmware commands.
 // AULA X9 on receiver 320F:22BA ("AULA-X9", same collection and protocol; device request, untested here).
+//
+// Kunlun L5 Ultra (AULA Hub, 38A6:2F1A) uses a different protocol on interface 2, FFA8:0002.
+// Verified on Windows: 0B D0 reads the radio link, 0B 81 reads charge state and level.
+// The separate Kunlun X5 Dock (38A6:2915) is not the mouse receiver.
+// References: github.com/wushuai0802/myfinder-device-battery (engine/families/builtin/aula_x5.json)
+// and github.com/ferloom/Wireless-Device-Battery-Monitor (c9173980, src/drivers/aula_x5.rs).
 #include "drivers.h"
 #include "aula_mouse_protocol.h"
 
@@ -56,9 +62,68 @@ bool ReadBattery(const HidColl& c, int& percent, bool& charging, bool& linkDown)
         WaitReply(d, 2, end, reply, linkDown);
     return valid;
 }
+
+BatteryOutcome QueryKunlun(HidDev& d, BYTE cmd, DeviceStatus& s) {
+    const ULONGLONG end = GetTickCount64() + 500;
+    std::vector<BYTE> request(64, 0);
+    request[0] = 0x0B;
+    request[1] = cmd;
+    if (!d.Write(request, 100)) return BatteryOutcome::QueryFailed;
+    std::vector<BYTE> r;
+    for (int i = 0; i < 12; ++i) {
+        const ULONGLONG now = GetTickCount64();
+        if (now >= end) break;
+        const int n = d.Read(r, static_cast<int>(end - now));
+        if (n < 0) break;
+        if (n != 64 || r[0] != 0x0A) continue;
+        // A link-down notification supersedes any cached battery reply in the queue.
+        if (r[1] == 0xD0 && r[2] == 2 && r[3] == 0 && r[4] == 0) return BatteryOutcome::SleepReported;
+        if (r[1] != cmd) continue;
+        if (r[3] != 0) return BatteryOutcome::QueryFailed;
+        if (cmd == 0xD0)
+            return r[2] == 2 && r[4] == 1 ? BatteryOutcome::Reported : BatteryOutcome::InvalidResponse;
+        // The payload count includes the status byte and must cover the full flag at byte 19.
+        if (r[2] < 17 || r[2] > 61 || r[17] > 1 || r[18] < 1 || r[18] > 100 || r[19] > 1)
+            return BatteryOutcome::InvalidResponse;
+        s.percent = r[18];
+        s.charging = r[17] == 1;
+        s.full = r[19] == 1;
+        s.chargeKnown = true;
+        return BatteryOutcome::Reported;
+    }
+    return BatteryOutcome::NoResponse;
+}
+
+void PollKunlun(PollContext& ctx) {
+    constexpr USHORT vid = 0x38A6, pid = 0x2F1A;
+    if (ctx.IsClaimed(vid, pid)) return;
+    for (const HidColl* c : ctx.Find(vid, pid, [](const HidColl& c) {
+             return c.iface == 2 && c.page() == 0xFFA8 && c.usage() == 2 &&
+                    c.inLen() == 64 && c.outLen() == 64 && c.featLen() == 0;
+         })) {
+        if (HidProduct(*c) != L"AULA Receiver") continue;
+        DeviceStatus s;
+        s.key = L"aula_mouse:38A6:2F1A";
+        s.name = L"AULA Kunlun L5 Ultra";
+        s.kind = DeviceKind::Mouse;
+        s.via = L"2.4 GHz receiver";
+        s.graceSec = 1800;
+        HidDev d;
+        s.outcome = BatteryOutcome::QueryFailed;
+        if (d.Open(*c)) {
+            d.Flush();
+            s.outcome = QueryKunlun(d, 0xD0, s);
+            if (s.outcome == BatteryOutcome::Reported) s.outcome = QueryKunlun(d, 0x81, s);
+        }
+        s.asleep = s.outcome == BatteryOutcome::SleepReported;
+        ctx.Add(s, vid, pid);
+        break;
+    }
+}
 }  // namespace
 
 void PollAulaMouse(PollContext& ctx) {
+    PollKunlun(ctx);
     for (const Receiver& r : kReceivers) {
         if (ctx.IsClaimed(kVid, r.pid)) continue;
         for (const HidColl* c : ctx.Find(kVid, r.pid, [](const HidColl& c) {
