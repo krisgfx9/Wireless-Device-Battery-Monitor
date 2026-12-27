@@ -1425,6 +1425,16 @@ int main(int argc, char** argv) {
         fprintf(stderr, "Cannot register application (already running?): %s\n", error->message);
         return 1;
     }
+    if (g_application_get_is_remote(G_APPLICATION(g.app))) {
+        // Another instance owns kAppId; this process never gets startup, so
+        // opening windows here crashes. Hand the request to the running
+        // instance instead (fix suggested in #5182).
+        if (g.openHistoryOnStart)
+            g_action_group_activate_action(G_ACTION_GROUP(g.app), "show-history", nullptr);
+        if (GDBusConnection* conn = g_application_get_dbus_connection(G_APPLICATION(g.app)))
+            g_dbus_connection_flush_sync(conn, nullptr, nullptr);
+        return 0;
+    }
     // GApplication already owns kAppId; reuse its connection for StatusNotifierItem.
     OnBusAcquired(g_application_get_dbus_connection(G_APPLICATION(g.app)), kAppId, nullptr);
 
