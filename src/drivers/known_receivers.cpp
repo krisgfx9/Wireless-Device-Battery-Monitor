@@ -26,6 +26,7 @@
 #include "ask.h"
 #include "family_readers.h"
 #include "headset_chips.h"
+#include "hecate_tws.h"
 
 #include <algorithm>
 #include <map>
@@ -34,7 +35,7 @@ namespace {
 
 enum class Family { Compx, Bitmouse, Holtek, DriverCore, Launcher, Icarus, Raigor, Telink, Sinowealth, Evision,
                     Iqunix, EvisionMouse, Semico, Yjx, Blk,
-                    SemicoMouse, NearLink, Xiberia, Hecate, Feature09 };
+                    SemicoMouse, NearLink, Xiberia, Hecate, HecateTws, Feature09 };
 
 struct Known {
     USHORT vid, pid;
@@ -272,7 +273,7 @@ const Known kKnown[] = {
     { 0x35BB, 0xA22D, Family::Hecate, L"HECATE G4 Max" },
     { 0x35BB, 0xA239, Family::Hecate, L"HECATE G2 Max Wireless" },
     { 0x35BB, 0xA213, Family::Hecate, L"HECATE AIR 3" },
-    { 0x35BB, 0xA217, Family::Hecate, L"HECATE GX03 Ultra" },
+    { 0x35BB, 0xA217, Family::HecateTws, L"HECATE GX03 Ultra" },
     { 0x35BB, 0xA220, Family::Hecate, L"HECATE G3 Wireless" },
     { 0x35BB, 0xA221, Family::Hecate, L"HECATE GX05 Master" },
     { 0x35BB, 0xA228, Family::Hecate, L"HECATE G5 Max" },
@@ -332,7 +333,8 @@ bool Matches(Family family, const HidColl& c) {
         case Family::Xiberia:
         case Family::Blk: return at(0xFF90, 0x0001) && in == 64 && out == 64;
         case Family::NearLink: return at(0xFFA0, 0x0002) && in == 64 && (out == 64 || out == 256);
-        case Family::Hecate: return at(0xFF02, 0x0002) && in == 64 && out == 64;
+        case Family::Hecate:
+        case Family::HecateTws: return at(0xFF02, 0x0002) && in == 64 && out == 64;
         case Family::Yjx: return at(0xFF01, 0x0010) && in == 65 && out == 65;
         case Family::EvisionMouse:
         case Family::Evision:
@@ -401,6 +403,39 @@ bool ReadHecate(HidDev& d, DeviceStatus& s) {
     return false;
 }
 
+// HECATE GX03 Ultra TWS (35BB:A217): report D0 on FF02:0002 carries a per-bud link mask and level/charge
+// bytes (see hecate_tws.h), unlike the single-headset G5 Max frame (kind 0x0A). Asks cmd 00 then 01.
+bool ReadHecateTws(HidDev& d, DeviceStatus& s) {
+    if (!d.HasInputOutputReport(0xD0)) return false;
+    for (const BYTE cmd : { BYTE{ 0x00 }, BYTE{ 0x01 } }) {
+        if (AskHid(d, { 0xD0, 0x35, 0xBB, 0x01, cmd }, 600, [&](const std::vector<BYTE>& r) {
+                const hecate_tws::Reading p = hecate_tws::Parse(r.data(), r.size());
+                if (!p.ok) return false;
+                s.connected = p.connected;
+                if (!p.connected) return true;  // neither earbud linked: claim the receiver and hide it
+                if (p.left >= 0) {
+                    s.percent = p.left;
+                    s.charging = p.leftCharging;
+                    s.detail = L"L " + std::to_wstring(p.left) + L"%" + (p.leftCharging ? L" \x26A1" : L"");
+                    s.batteries.push_back({ L"Left", p.left, p.leftCharging, p.left >= 100 && p.leftCharging });
+                }
+                if (p.right >= 0) {
+                    if (s.percent < 0 || p.right < s.percent) s.percent = p.right;
+                    s.charging = s.charging || p.rightCharging;
+                    if (!s.detail.empty()) s.detail += L", ";
+                    s.detail += L"R " + std::to_wstring(p.right) + L"%" + (p.rightCharging ? L" \x26A1" : L"");
+                    s.batteries.push_back({ L"Right", p.right, p.rightCharging, p.right >= 100 && p.rightCharging });
+                }
+                s.full = (p.left < 0 || (p.leftCharging && p.left >= 100)) &&
+                         (p.right < 0 || (p.rightCharging && p.right >= 100));
+                s.chargeKnown = true;
+                return true;
+            }))
+            return true;
+    }
+    return false;
+}
+
 bool ReadBlk(const HidColl& c, DeviceStatus& s) {
     const BlkReading reading = BlkQuery(c);
     s.percent = reading.percent;
@@ -457,6 +492,7 @@ bool ReadBattery(Family family, const HidColl& c, DeviceStatus& s) {
         case Family::Blk: return ReadBlk(c, s);  // MCHOSE's first headsets on a C-Media id (mchose_v9pro.cpp)
         case Family::Xiberia: return XiberiaQueryBattery(c, s.percent, s.charging) || ReadBlk(c, s);
         case Family::Hecate: return d.Open(c) && ReadHecate(d, s);
+        case Family::HecateTws: return d.Open(c) && ReadHecateTws(d, s);
         case Family::NearLink:
             if (!NearLinkQueryBattery(c, percent)) return false;
             break;
@@ -534,7 +570,9 @@ void PollKnownReceivers(PollContext& ctx) {
         }
         s.key = L"known:" + Hex4(k.vid) + L":" + Hex4(k.pid);
         s.kind = IsKeyboard(k.family) ? DeviceKind::Keyboard : DeviceKind::Mouse;
-        if (k.family == Family::Blk || k.family == Family::Xiberia || k.family == Family::Hecate) s.kind = DeviceKind::Headset;
+        if (k.family == Family::Blk || k.family == Family::Xiberia || k.family == Family::Hecate ||
+            k.family == Family::HecateTws)
+            s.kind = DeviceKind::Headset;
         if (k.family == Family::Raigor && KindFromCollections(ctx.colls, k.vid, k.pid) == DeviceKind::Keyboard)
             s.kind = DeviceKind::Keyboard;  // these dongles are sold with keyboards as well
         s.via = k.cable ? L"USB cable" : L"2.4 GHz receiver";
