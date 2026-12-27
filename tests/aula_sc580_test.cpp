@@ -35,7 +35,9 @@ std::vector<BYTE> WithChecksum(std::vector<BYTE> r) {
 int failures = 0, opens = 0, writes = 0;
 bool openOk = true, writeOk = true, ioError = false;
 std::vector<std::vector<BYTE>> replies;
+std::vector<std::vector<BYTE>> writtenFrames;
 std::vector<std::wstring> opened;
+std::wstring productName = L"Wireless-Receiver";
 const char* current = "";
 
 void Check(bool result, const char* expression, int line) {
@@ -63,6 +65,7 @@ PollContext Context(std::initializer_list<bool> cables) {
     openOk = writeOk = true;
     ioError = false;
     replies.clear();
+    writtenFrames.clear();
     opened.clear();
     PollContext ctx;
     for (bool cable : cables) ctx.colls.push_back(Collection(cable));
@@ -81,8 +84,9 @@ bool HidDev::Open(const HidColl& c) {
 void HidDev::Close() {}
 void HidDev::Flush() {}
 bool HidDev::Write(const std::vector<BYTE>& data, int) {
-    if (data.size() == 20 && data[0] == 0x13 && data[1] == 0x4A) {  // BY receiver battery request (read-only)
+    if (data.size() == 20 && data[0] == 0x13 && (data[1] == 0x05 || data[1] == 0x4A)) {  // BY receiver read-only requests
         ++writes;
+        writtenFrames.push_back(data);
         return writeOk;
     }
     // 30 00 01 00 behind report id 0, zero data, zero checksum: the read-only device-info request.
@@ -103,7 +107,7 @@ int HidDev::Read(std::vector<BYTE>& buf, int timeoutMs) {
     replies.erase(replies.begin());
     return (int)buf.size();
 }
-std::wstring HidProduct(const HidColl&) { return L"Wireless-Receiver"; }
+std::wstring HidProduct(const HidColl&) { return productName; }
 std::wstring Hex4(USHORT v) {
     wchar_t b[8];
     swprintf(b, 8, L"%04X", v);
@@ -252,7 +256,88 @@ int main() {
     current = "AULA keyboard wired at 100%: fully charged";
     ctx = byPoll(byReply(100, 0x10));
     s = Only(ctx);
-    CHECK(s && s->charging && s->percent == 100);
+    CHECK(s && s->charging && s->full && s->percent == 100);
+
+    // KZZI K98 on the shared 3554:FA09 "2.4G Wireless Receiver": identified via 13 05 01,
+    // queried with 13 4A 01, then cached so follow-up polls do not trigger the ~500 ms key pause.
+    auto kzziModelReply = [] {
+        std::vector<BYTE> r = { 0x13, 0x05, 0x01, 0x00, 0x0A, 0x03, 0x00, 0x00, 0x00, 0x01,
+                                0x0A, 0x00, 0x00, 0x20, 0x16, 0x00, 0x00, 0x00, 0x00, 0x67 };
+        return r;
+    };
+    auto kzziPoll = [&](std::vector<std::vector<BYTE>> rxReplies) {
+        PollContext c = Context({});
+        HidColl rx;
+        rx.vid = 0x3554;
+        rx.pid = 0xFA09;
+        rx.iface = 1;
+        rx.path = L"by";
+        rx.caps.UsagePage = 0xFF02;
+        rx.caps.Usage = 0x0002;
+        rx.caps.InputReportByteLength = rx.caps.OutputReportByteLength = 20;
+        c.colls.push_back(rx);
+        replies = std::move(rxReplies);
+        PollAula(c);
+        return c;
+    };
+    auto resetBy = [&] {
+        PollContext empty = Context({});
+        PollAula(empty);
+    };
+
+    productName = L"2.4G Wireless Receiver";
+    resetBy();
+    current = "KZZI K98 first poll: sends 0x05 (p=1) and 0x4A (p=1), reports KZZI K98 at 68%";
+    ctx = kzziPoll({ kzziModelReply(), byReply(68, 0x01) });
+    s = Only(ctx);
+    CHECK(s && s->name == L"KZZI K98" && s->percent == 68 && !s->charging && s->kind == DeviceKind::Keyboard);
+    CHECK(writtenFrames.size() == 2);
+    if (writtenFrames.size() == 2) {
+        CHECK(writtenFrames[0][1] == 0x05 && writtenFrames[0][2] == 0x01);
+        CHECK(writtenFrames[1][1] == 0x4A && writtenFrames[1][2] == 0x01);
+    }
+
+    current = "KZZI K98 immediate follow-up poll: cached model and battery, zero HID opens or writes";
+    ctx = kzziPoll({});
+    s = Only(ctx);
+    CHECK(s && s->name == L"KZZI K98" && s->percent == 68 && !s->charging);
+    CHECK(opens == 0 && writes == 0 && ctx.IsClaimed(0x3554, 0xFA09));
+
+    current = "KZZI K98 manual refresh bypasses cooldown and idle gate without re-sending 0x05";
+    {
+        PollContext c = Context({});
+        c.manualRefresh = true;
+        HidColl rx;
+        rx.vid = 0x3554;
+        rx.pid = 0xFA09;
+        rx.iface = 1;
+        rx.path = L"by";
+        rx.caps.UsagePage = 0xFF02;
+        rx.caps.Usage = 0x0002;
+        rx.caps.InputReportByteLength = rx.caps.OutputReportByteLength = 20;
+        c.colls.push_back(rx);
+        replies = { byReply(100, 0x10) };
+        PollAula(c);
+        s = Only(c);
+        CHECK(s && s->name == L"KZZI K98" && s->charging && s->full && s->percent == 100);
+        CHECK(writtenFrames.size() == 1 && writtenFrames[0][1] == 0x4A && writtenFrames[0][2] == 0x01);
+    }
+
+    current = "KZZI K98 unplug resets state; charging reply hides voltage-inflated level";
+    resetBy();
+    ctx = kzziPoll({ kzziModelReply(), byReply(85, 0x10) });
+    s = Only(ctx);
+    CHECK(s && s->name == L"KZZI K98" && s->charging && s->percent == -1 && s->connected);
+    CHECK(writtenFrames.size() == 2);
+
+    current = "KZZI K98 timeout applies cooldown and claims receiver so PollWithRetry does not double-send 0x4A";
+    resetBy();
+    ctx = kzziPoll({ kzziModelReply() });  // 0x05 succeeds, 0x4A times out (sleeping board)
+    CHECK(ctx.out.empty() && ctx.IsClaimed(0x3554, 0xFA09));
+    CHECK(writtenFrames.size() == 2 && writtenFrames[1][1] == 0x4A);
+    ctx = kzziPoll({});  // immediate retry (e.g. PollWithRetry 250 ms later)
+    CHECK(ctx.out.empty() && opens == 0 && writes == 0 && ctx.IsClaimed(0x3554, 0xFA09));
+    productName = L"Wireless-Receiver";
 
     if (failures) {
         std::printf("AULA SC580: %d failed checks\n", failures);

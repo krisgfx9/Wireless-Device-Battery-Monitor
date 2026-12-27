@@ -23,6 +23,7 @@ struct PollContext
     mutable std::set<std::pair<USHORT, USHORT>> lookedUp;
     std::map<std::wstring, BatteryOutcome> transportOutcomes;
     std::map<std::pair<std::wstring, int>, BatteryOutcome> slotOutcomes;
+    bool manualRefresh = false;  // true when the user explicitly clicked "Refresh now"
     bool SeenBefore(const std::wstring &key) const { return seenBefore && seenBefore->count(key) != 0; }
 
     bool IsClaimed(USHORT vid, USHORT pid) const { return claimed.count({vid, pid}) != 0; }

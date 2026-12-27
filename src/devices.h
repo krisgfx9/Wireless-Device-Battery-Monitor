@@ -127,7 +127,7 @@ struct DevicePollSnapshot {
     bool inventoryComplete = false;
 };
 #ifdef _WIN32
-DevicePollSnapshot PollDevicesSnapshot();
+DevicePollSnapshot PollDevicesSnapshot(bool manualRefresh = false);
 #endif
 
 // Prints every HID collection (for adding support for new devices).
