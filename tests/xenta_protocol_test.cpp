@@ -36,6 +36,23 @@ int main() {
     assert(xenta_protocol::IsStatusCollection(0x212C, 0x000A, 0x0000, 5, 0));
     assert(!xenta_protocol::IsStatusCollection(0x212C, 0xFF00, 0x0001, 5, 0));
 
+    // Attack Shark X3: labeled units may report 0x4D, or the shared 0x10 tenths frame.
+    assert(xenta_protocol::ParseBatteryReport({0x03, 0x10, 0x40, 0x01, 0x09}, report));
+    assert(xenta_protocol::DecodePercent(report.model, report.state, report.level, true) == 90);
+    assert(xenta_protocol::ParseBatteryReport({0x03, 0x4D, 0x40, 0x01, 0x08}, report));
+    assert(xenta_protocol::IsX3Model(report.model));
+    assert(xenta_protocol::DecodePercent(report.model, report.state, report.level, false) == 80);
+    assert(xenta_protocol::ParseBatteryReport({0x03, 0x4D, 0x40, 0x01, 0x4B}, report));
+    assert(xenta_protocol::DecodePercent(report.model, report.state, report.level, false) == 75);
+    xenta_protocol::BatteryReport awake, asleep;
+    assert(xenta_protocol::ParseBatteryReport({0x03, 0x10, 0x40, 0x01, 0x09}, awake));
+    assert(xenta_protocol::ParseBatteryReport({0x03, 0x4D, 0x40, 0x01, 0x09}, asleep));
+    assert(xenta_protocol::SameDecodedReading(awake, asleep, true, false));
+    assert(xenta_protocol::SleepState(0x4D, 0x00));
+    assert(!xenta_protocol::SleepState(0x55, 0x00));
+    assert(xenta_protocol::ChargingState(0x03));
+    assert(xenta_protocol::DecodePercent(0x4D, 0x02, 0x09, false) == 100);
+
     std::puts("xenta_protocol_test: ok");
     return 0;
 }

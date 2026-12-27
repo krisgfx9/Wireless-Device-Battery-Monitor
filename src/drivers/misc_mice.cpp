@@ -3,7 +3,7 @@
 //    output report B5 [06],
 //    reply report B4, byte 20 = level (+128 while charging). The cable (FFF1) reports no battery.
 //    From github.com/Jacobz888/LGSTrayBattery-MotospeedX6.
-//  * Xenta receivers (Delux M900 Pro, Attack Shark X6 / R1 / X11 / X3 Max / V3 Pro / V6 / G3 Pro; VID 1D57):
+//  * Xenta receivers (Delux M900 Pro, Attack Shark X3 / X6 / R1 / X11 / X3 Max / V3 Pro / V6 / G3 Pro; VID 1D57):
 //    the receiver broadcasts input report 03 on usage page 000A every ~2 s: [03][model][40][state][percent],
 //    state 2 = full, 3 = charging (percent frozen). From github.com/AeonArcHQ/omarchy-delux-m900.
 //    The Attack Shark V6 (model 24) sends 41 instead of 40 in byte 2 ("03 24 41 01 64" on battery at
@@ -132,7 +132,9 @@ void PollMotospeed(PollContext& ctx) {
 
 // Xenta receiver (1D57:FA60, FA61, FA65; cable FA55 / 2155 / 2015 / 212C), used by Delux and Attack Shark mice.
 // FA61 is reported by an Attack Shark X6 (device request #2544, untested): same 000A:0000 collection
-// and the model code 0x10 already listed below for the X6 / R1.
+// and the model code 0x10 already listed below for the X3 / X6 / R1. A labeled Attack Shark X3 on
+// 1D57:FA60 was captured here as "03 10 40 01 09" (90%). The 0x4D X3 id is also accepted: those
+// frames use tenths when the level is 1-10, otherwise a direct 0-100 percent.
 // M900 Pro reports model 30/event 40 (documented) and model 50/event 41 (captured from hardware).
 // Receivers broadcast [03][model][event][state][level] every ~2 s; nothing is sent to them. The handle
 // stays open between polls so these frames queue up. A reading counts once two frames agree, because
@@ -154,6 +156,7 @@ const XentaModel kXentaModels[] = {
     { 0x02, L"Attack Shark X8 SE", false },
     { 0x06, L"Attack Shark X8 Plus", false },
     { 0x08, L"Attack Shark X8 Pro", false },
+    { 0x4D, L"Attack Shark X3", false },
     { 0x4E, L"Attack Shark X3 Max", false },
     { 0xE5, L"Attack Shark V3 Pro", false },
     { 0x24, L"Attack Shark V6", false },
@@ -161,7 +164,7 @@ const XentaModel kXentaModels[] = {
     { 0x0E, L"Attack Shark G3 Pro", false },
     { 0x08, L"Attack Shark X8 Pro", false },
     { 0x47, L"IO Nova SE", false },  // "03 47 40 01 64" on 1D57:FA60, from issue #3350
-    { 0x10, L"Attack Shark X6 / R1", true },  // level reported in tens (0-10)
+    { 0x10, L"Attack Shark X3 / X6 / R1", true },  // shared 0x10 id; level reported in tens (0-10)
     { 0xB3, L"Press Play Atlas", true }, // level reported in tens (0-10)
     // IO Nova SE: 03 47 40 01 64 on its dongle, the same frames on its own cable 1D57:2015 (USB captures).
     { 0x47, L"IO Nova SE", false },
@@ -177,6 +180,10 @@ struct XentaListener {
     int ardorCandidate = -1;
     int ardorCandidateCount = 0;
     ULONGLONG ardorConfirmedAt = 0;
+    bool x3 = false;  // saw model 0x4D, so later 0x10 battery frames stay named X3
+    int confirmedPercent = -1;
+    int pendingPercent = -1;
+    int pendingCount = 0;
 };
 std::map<std::wstring, XentaListener> g_xenta;  // by collection path
 
@@ -207,6 +214,7 @@ void PollXenta(PollContext& ctx) {
                 int wait = fresh && got < 2 ? (int)std::max<LONGLONG>(1, (LONGLONG)until - (LONGLONG)GetTickCount64()) : 30;
                 if (fresh && got < 2 && (LONGLONG)until - (LONGLONG)GetTickCount64() <= 0) break;
                 if (l.dev->Read(r, wait) < 5) break;
+                if (r.size() >= 5 && r[0] == 0x03 && xenta_protocol::IsX3Model(r[1])) l.x3 = true;
                 xenta_protocol::BatteryReport frame;
                 if (!xenta_protocol::ParseBatteryReport(r, frame)) continue;
                 l.prev = l.last;
@@ -249,9 +257,20 @@ void PollXenta(PollContext& ctx) {
             DeviceStatus s;
             s.key = L"xenta:" + Hex4(pid);
             s.name = model ? model->name : L"Wireless mouse";
+            if (l.x3 || xenta_protocol::IsX3Model(code)) s.name = L"Attack Shark X3";
             s.kind = DeviceKind::Mouse;
             s.via = cable ? L"USB cable" : L"2.4 GHz receiver";
             bool agreed = l.prev == l.last;
+            if (!agreed && l.prev.size() >= 5) {
+                xenta_protocol::BatteryReport previous;
+                if (xenta_protocol::ParseBatteryReport(l.prev, previous)) {
+                    const bool tensNow = model && model->tens;
+                    const XentaModel* prevModel = nullptr;
+                    for (const auto& m : kXentaModels)
+                        if (m.code == previous.model) prevModel = &m;
+                    agreed = xenta_protocol::SameDecodedReading(previous, frame, prevModel && prevModel->tens, tensNow);
+                }
+            }
             // ARDOR Fury V2 shares the FA60 receiver with other Xenta devices, but
             // broadcasts 03 00 40 33 07 for 50% and 03 00 40 73 08 for
             // 75%. The fifth byte is not fixed. Do not apply to other PIDs.
@@ -271,17 +290,37 @@ void PollXenta(PollContext& ctx) {
                 if (ardorActive) s.percent = l.ardorConfirmed;
                 // While a tier changes, show the last confirmed value instead
                 // of flashing `asleep`. New tier is committed after 2 reports.
-            } else if (cable || st == 0x02 || st == 0x03) {
+            } else if (cable || xenta_protocol::ChargingState(st)) {
                 s.charging = true;  // the level is frozen on external power
                 if (st == 0x02 && !cable) s.percent = 100;
                 if (pid == 0x2015 && level >= 1 && level <= 100) s.percent = level;  // sent by the mouse itself
             } else if (agreed) {
-                if (model && model->tens) {
-                    if (level >= 1 && level <= 10) s.percent = level * 10;
-                } else if (st == 0x01 && level >= 1 && level <= 100) {
-                    s.percent = level;
+                const bool tens = (model && model->tens) || (code == 0x10);
+                s.percent = xenta_protocol::DecodePercent(code, st, level, tens);
+            }
+            const bool x3Class = l.x3 || code == 0x10 || xenta_protocol::IsX3Model(code);
+            if (x3Class && s.percent >= 0 && !s.charging) {
+                const int delta = l.confirmedPercent < 0 ? 0 : s.percent - l.confirmedPercent;
+                if (l.confirmedPercent >= 0 && (delta >= 20 || delta <= -20)) {
+                    if (l.pendingPercent == s.percent) {
+                        if (l.pendingCount < 2) ++l.pendingCount;
+                    } else {
+                        l.pendingPercent = s.percent;
+                        l.pendingCount = 1;
+                    }
+                    if (l.pendingCount < 2) s.percent = l.confirmedPercent;
+                    else {
+                        l.confirmedPercent = s.percent;
+                        l.pendingPercent = -1;
+                        l.pendingCount = 0;
+                    }
+                } else {
+                    l.confirmedPercent = s.percent;
+                    l.pendingPercent = -1;
+                    l.pendingCount = 0;
                 }
             }
+            if ((l.x3 || xenta_protocol::IsX3Model(code)) && st == 0x00 && s.percent >= 0) s.asleep = true;
             if (s.percent < 0 && !s.charging) s.asleep = true;  // shown with the last known value
             ctx.Add(s, 0x1D57, pid);
             break;
