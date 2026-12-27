@@ -375,6 +375,7 @@ DrainRateResult CalculateDrainRate(const std::wstring& deviceKey,
     }
 
     // Find the current continuous discharge segment backwards
+    const int maxRise = battery_history::InferPercentStep(points);
     size_t start = points.size() - 1;
     while (start > 0) {
         const auto& prev = points[start - 1];
@@ -385,9 +386,9 @@ DrainRateResult CalculateDrainRate(const std::wstring& deviceKey,
         // Break on:
         // - charging state flag
         // - excessive gap > 4 hours (sleep / disconnected period)
-        // - unexpected battery jump > 1% (sensor noise or partial charge)
+        // - unexpected battery jump larger than the reporting step (1% noise, or a 10% band)
         // - abnormal single-step drop > 25% (reporting anomaly)
-        if (prev.charging || curr.charging || gap <= 0 || gap > 4 * 3600 || diff > 1 || diff < -25) {
+        if (prev.charging || curr.charging || gap <= 0 || gap > 4 * 3600 || diff > maxRise || diff < -25) {
             break;
         }
         --start;
@@ -462,13 +463,14 @@ FullChargeRuntimeResult EstimateFullChargeRuntime(const std::wstring& deviceKey,
     std::vector<double> sessionRuntimes;
     size_t segStart = 0;
 
+    const int maxRise = battery_history::InferPercentStep(points);
     for (size_t i = 1; i < points.size(); ++i) {
         const auto& prev = points[i - 1];
         const auto& curr = points[i];
         const int64_t gap = curr.timestamp - prev.timestamp;
         const int diff = curr.percent - prev.percent;
 
-        bool segmentBreak = prev.charging || curr.charging || gap > 4 * 3600 || diff > 1 || diff < -25;
+        bool segmentBreak = prev.charging || curr.charging || gap > 4 * 3600 || diff > maxRise || diff < -25;
         if (segmentBreak || i == points.size() - 1) {
             size_t segEnd = segmentBreak ? i - 1 : i;
             if (segEnd > segStart) {

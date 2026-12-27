@@ -50,5 +50,14 @@ int main() {
     Store cap;
     for(int i=0;i<16500;i++) cap.Record({std::to_wstring(i), now,50,false});
     assert(cap.samples.size()==kMaxSamples);
+    Sample tenths[] = {
+        {L"xenta:FA60", now-7200, 90, false},
+        {L"xenta:FA60", now-3600, 80, false},
+        {L"xenta:FA60", now, 90, false},
+    };
+    assert(InferPercentStep({tenths[0], tenths[1], tenths[2]}) == 10);
+    assert(InferPercentStep({{L"mouse", now-3600, 80, false}, {L"mouse", now, 79, false}}) == 1);
+    assert(InferPercentStep({{L"headset", now-3600, 80, false}, {L"headset", now, 75, false}}) == 5);
+    assert(InferPercentStep({{L"mouse", now-3600, 90, false}, {L"mouse", now, 90, false}}) == 1);
     puts("Battery History & Insights policy tests passed");
 }
