@@ -103,6 +103,27 @@ int main() {
         assert(r.hasData);
     }
 
+    // 8b. 10% reporters keep drain across a one-band rebound; a 1% +2% jump still breaks
+    {
+        std::vector<battery_history::Sample> s = {
+            sample(6, 100), sample(4, 90), sample(2, 80), sample(1, 90), sample(0, 70)
+        };
+        auto r = CalculateDrainRate(mouseKey, mouseName, s, 70, false, now);
+        assert(r.hasData);
+        assert(r.sampleCount == 5);
+        assert(r.percentDropped == 30);
+        assert(std::abs(r.percentPerHour - 5.0) < 0.05);
+    }
+    {
+        std::vector<battery_history::Sample> s = {
+            sample(6, 80), sample(4, 82), sample(2, 77), sample(0, 74)
+        };
+        auto r = CalculateDrainRate(mouseKey, mouseName, s, 74, false, now);
+        assert(r.hasData);
+        assert(r.sampleCount == 3);
+        assert(r.percentDropped == 8);
+    }
+
     // 9. Full-charge runtime estimation
     {
         std::vector<battery_history::Sample> s = {
@@ -114,6 +135,17 @@ int main() {
         // Rate is (90 - 74) / 8 = 2%/hr -> 100% / 2 = 50 hours
         assert(std::abs(full.averageHours - 50.0) < 1.0);
         assert(!full.displayLabel.empty());
+    }
+
+    // 9b. Full-charge runtime on 10% steps, including a one-band rebound
+    {
+        std::vector<battery_history::Sample> s = {
+            sample(8, 100), sample(6, 90), sample(4, 80), sample(2, 90), sample(0, 70)
+        };
+        auto full = EstimateFullChargeRuntime(mouseKey, s, now);
+        assert(full.hasEstimate);
+        // Rate is (100 - 70) / 8 = 3.75%/hr -> 100% / 3.75 ≈ 26.7 hours
+        assert(std::abs(full.averageHours - (100.0 / 3.75)) < 1.0);
     }
 
     // 10. Battery health tracking

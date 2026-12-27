@@ -42,6 +42,9 @@ inline RuntimeEstimate EstimateRuntime(const std::vector<Sample>& input, int64_t
         out.sampleCount = 1;
         return out;
     }
+    // 1% devices may bounce by a point; 10% devices such as the X3 move a
+    // whole reporting step. Treat a rise no larger than that step as noise.
+    const int maxRise = InferPercentStep(points);
     size_t start = points.size() - 1;
     while (start > 0) {
         const Sample& previous = points[start - 1];
@@ -49,7 +52,7 @@ inline RuntimeEstimate EstimateRuntime(const std::vector<Sample>& input, int64_t
         const int64_t gap = current.timestamp - previous.timestamp;
         const int difference = current.percent - previous.percent;
         if (previous.charging || current.charging || gap <= 0 || gap > 4 * 3600 ||
-            difference > 1 || difference < -25) break;
+            difference > maxRise || difference < -25) break;
         --start;
     }
     out.sampleCount = points.size() - start;

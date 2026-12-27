@@ -323,6 +323,45 @@ int main() {
     CHECK(s && s->charging && s->percent == -1 && !s->asleep);
     ctx = Poll({});
 
+    // 17. Attack Shark X3 on 1D57:FA60. This hardware reports the shared 0x10 tenths
+    //     frame "03 10 40 01 09" (90%), so the name includes X3. A 20-point jump
+    //     needs a second poll before it replaces the last confirmed level.
+    const std::vector<BYTE> x3At90 = { 0x03, 0x10, 0x40, 0x01, 0x09 };
+    const std::vector<BYTE> x3At70 = { 0x03, 0x10, 0x40, 0x01, 0x07 };
+    fakes[L"xenta"] = FakeColl{ {}, { x3At90, x3At90 } };
+    ctx = Poll({ xenta });
+    s = Find(ctx, L"xenta:FA60");
+    CHECK(s && s->name == L"Attack Shark X3 / X6 / R1" && s->percent == 90 && !s->charging && !s->asleep);
+    fakes[L"xenta"].inputs = { x3At70, x3At70 };
+    ctx = Poll({ xenta });
+    s = Find(ctx, L"xenta:FA60");
+    CHECK(s && s->percent == 90);
+    fakes[L"xenta"].inputs = { x3At70, x3At70 };
+    ctx = Poll({ xenta });
+    s = Find(ctx, L"xenta:FA60");
+    CHECK(s && s->percent == 70);
+    ctx = Poll({});
+
+    // 18. Model 0x4D names the X3. A later 0x10 battery frame keeps that name, and
+    //     0x4D tenths / direct percents both decode.
+    const std::vector<BYTE> x3Id = { 0x03, 0x4D, 0x50, 0x00, 0x06 };
+    const std::vector<BYTE> x3Tenths = { 0x03, 0x4D, 0x40, 0x01, 0x08 };
+    const std::vector<BYTE> x3Direct = { 0x03, 0x4D, 0x40, 0x01, 0x4B };
+    fakes[L"xenta"] = FakeColl{ {}, { x3Id, x3Tenths, x3Tenths } };
+    ctx = Poll({ xenta });
+    s = Find(ctx, L"xenta:FA60");
+    CHECK(s && s->name == L"Attack Shark X3" && s->percent == 80 && !s->asleep);
+    fakes[L"xenta"].inputs = { x3At90, x3At90 };
+    ctx = Poll({ xenta });
+    s = Find(ctx, L"xenta:FA60");
+    CHECK(s && s->name == L"Attack Shark X3" && s->percent == 90);
+    ctx = Poll({});
+    fakes[L"xenta"] = FakeColl{ {}, { x3Direct, x3Direct } };
+    ctx = Poll({ xenta });
+    s = Find(ctx, L"xenta:FA60");
+    CHECK(s && s->name == L"Attack Shark X3" && s->percent == 75);
+    ctx = Poll({});
+
     std::puts("incott_driver_test: all passed");
     return 0;
 }

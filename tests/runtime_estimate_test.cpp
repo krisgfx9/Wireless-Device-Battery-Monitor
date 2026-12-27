@@ -46,6 +46,21 @@ int main() {
     assert(EstimateRuntime({sample(30,90),sample(27,87),sample(24,84),sample(0,80)},now).state==RuntimeState::Insufficient);
     // A sudden unexplained jump resets the discharge cycle.
     assert(EstimateRuntime({sample(15,48),sample(12,89),sample(9,87),sample(6,85),sample(3,83),sample(0,81)},now).sampleCount==5);
+    // 1% devices still reset on a +2% rise.
+    assert(EstimateRuntime({sample(8,80),sample(6,82),sample(4,79),sample(2,76),sample(0,73)},now).sampleCount==4);
+    // 10% reporters such as the Attack Shark X3 keep the cycle across a one-band rebound.
+    {
+        const auto e=EstimateRuntime({sample(8,100),sample(6,90),sample(4,80),sample(2,90),sample(0,70)},now);
+        assert(e.state==RuntimeState::Ready);
+        assert(e.sampleCount==5);
+        assert(std::abs(e.percentPerHour-3.75)<0.01);
+        assert(std::abs(e.hoursRemaining-70.0/3.75)<0.01);
+    }
+    {
+        const auto e=EstimateRuntime({sample(8,100),sample(6,90),sample(4,80),sample(2,80),sample(0,70)},now);
+        assert(e.state==RuntimeState::Ready);
+        assert(e.sampleCount==5 && std::abs(e.percentPerHour-3.75)<0.01);
+    }
     // Same reported battery level should not make a green 'charging' line.
     assert(EstimateRuntime({sample(7,50),sample(6,50),sample(5,50),sample(0,50)},now).state==RuntimeState::Insufficient);
     // The optional taskbar readout must remain explicitly approximate and fail closed.

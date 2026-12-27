@@ -403,8 +403,12 @@ double RoughHoursRemaining(const std::wstring& key) {
     const Sample& latest = points.back();
     if (latest.charging || latest.percent <= 0 || now - latest.timestamp > 24 * 3600) return -1;
     // the current discharge: back from the latest reading while not charging and not rising
+    // past one reporting step (10% mice such as the X3 rebound by a whole band)
+    const int maxRise = InferPercentStep(points);
+    const int allowedRise = maxRise > 1 ? maxRise : 0;
     size_t start = points.size() - 1;
-    while (start > 0 && !points[start - 1].charging && points[start - 1].percent >= points[start].percent) --start;
+    while (start > 0 && !points[start - 1].charging &&
+           points[start - 1].percent + allowedRise >= points[start].percent) --start;
     const double hours = (latest.timestamp - points[start].timestamp) / 3600.0;
     const int drop = points[start].percent - latest.percent;
     if (hours < 1.0 || drop < 1) return -1;

@@ -31,6 +31,32 @@ inline bool Valid(const Sample& s) {
            s.percent >= 0 && s.percent <= 100;
 }
 
+// Reporting resolution inferred from observed levels. Mice that only publish
+// tenths (Attack Shark X3 and similar) and other 10% reporters keep every
+// reading on a multiple of 10; some headsets stay on multiples of 5. A later
+// 1% reading restores step 1. A flat series stays at 1 because the step does
+// not matter until a level actually moves.
+inline int InferPercentStep(const std::vector<Sample>& points) {
+    bool sawValue = false;
+    bool sawMove = false;
+    bool allFive = true;
+    bool allTen = true;
+    int previous = -1;
+    for (const Sample& p : points) {
+        if (p.percent < 0 || p.percent > 100) continue;
+        sawValue = true;
+        if ((p.percent % 10) != 0) allTen = false;
+        if ((p.percent % 5) != 0) allFive = false;
+        if (!allFive) return 1;
+        if (previous >= 0 && p.percent != previous) sawMove = true;
+        previous = p.percent;
+    }
+    if (!sawValue || !sawMove) return 1;
+    if (allTen) return 10;
+    if (allFive) return 5;
+    return 1;
+}
+
 inline std::string HexKey(const std::wstring& key) {
     static const char digits[] = "0123456789ABCDEF";
     std::string out;
