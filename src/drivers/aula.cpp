@@ -1,6 +1,6 @@
-// AULA F75 / F87 Pro / F99, MCHOSE (K99 V2, G75 Pro, X75 ...) and Redragon Horus Pro (K618RGB-PRO)
-// wireless keyboards on the "BY" 2.4 GHz receivers: 3554:FA09 (Compx, shared by these brands) and MCHOSE's
-// own 41E4:2001.
+// AULA F75 / F87 Pro / F99, MCHOSE (K99 V2, G75 Pro, X75 ...), Redragon Horus Pro (K618RGB-PRO) and
+// KZZI K98 wireless keyboards on the "BY" 2.4 GHz receivers: 3554:FA09 (Compx, shared by these brands)
+// and MCHOSE's own 41E4:2001.
 // MCHOSE K87 / K99 receivers also come as 05AC:024F (Apple's vendor id), the id the SONiX dongles in
 // sonix.cpp use. M HUB lists 1452/591 among its devices; the MCHOSE ones are told apart by layout:
 // the BY collection on interface 1 (FF02:0002, 20-byte input and output reports) next to an
@@ -20,8 +20,24 @@
 // sanshoku captures on the F75) and 01 (the "packet count" the Womier L65 tool sends on the same
 // receiver); the reply is identified by command and checksum either way.
 // Receivers named "2.4G Wireless Receiver" / "MCHOSE 2.4G Wireless" are first asked for their
-// six-byte model code (command 0x05, read-only), as MCHOSE's M HUB does, to tell an MCHOSE model
-// apart; MCHOSE models then get M HUB's exact battery frame (13 4A 01 ...).
+// six-byte model code (command 0x05, read-only, byte 2 = 0x01 as both M HUB and KzziHub send), and
+// the answer is cached until the receiver is unplugged; MCHOSE and KZZI models then get byte 2 = 0x01
+// on the first 0x4A frame as well.
+// KZZI K98 (3554:FA09, model code 03 00 00 00 01 0A, verified on hardware; sibling K87 / I75 / K75Lite /
+// K87Max / K98Pro codes from KzziHub DeviceDriver.exe + config.xml and KBAccess.dll CDrv3632):
+//  * CDrv3632::SendCMD_3632 always sends byte 2 (packets) = 0x01; packets = 0x00 times out on K98.
+//  * Command 0x05 (packets = 0x01) answers in ~15 ms with no key pause.
+//  * Command 0x4A pauses keyboard input for ~500 ms on every query (measured on hardware; KzziHub's
+//    DeviceDriver.exe loads ReadBattery from KBAccess.dll without polling it). Once identified as KZZI
+//    K98, 0x4A is deferred while user input is active (idle < 20 s on Windows) with a short 25 s
+//    anti-burst floor (below the 30 s minimum UI poll interval, so the user's configured poll
+//    interval is respected while startup/event/retry bursts do not re-query), returning the cached
+//    reading in between; the first poll after the receiver appears (including `--list` and startup)
+//    reads immediately.
+//  * Charging (r[6] == 0x10) inflates r[5] by ~17% via charging voltage (85% on cable vs 68% unplugged,
+//    matching the keyboard's own 10-LED meter) and clamps r[5] to 99 (0x63) while the cable stays in
+//    even when unplugging immediately reads 100 (0x64, r[6] == 0x00), so leaving level unset while
+//    charging (except 100%) is kept here too (treating 99% as full would false-trigger around ~82%).
 // 41E4:2004 (MCHOSE G98 V2) is the same BY protocol on the same FF02:0002 20/20 collection, and its
 // model code 0A 00 00 00 00 18 is already in kModels. Its 0x4A reply carries the level in byte 5 and
 // 0x10 in byte 6 while the cable is in, but the level itself is a placeholder while charging: it
@@ -132,10 +148,11 @@ bool HasMchoseLayout(const PollContext& ctx, USHORT vid, USHORT pid) {
                }).empty();
 }
 
-// M HUB's keyboardPwds table: the six-byte model code returned by command 0x05.
+// M HUB's keyboardPwds table and KzziHub's DeviceDriver.exe: the six-byte model code returned by command 0x05.
 struct Model {
     BYTE code[6];
     const wchar_t* name;
+    bool pauseOnBattery = false;  // firmware stalls key reporting during 0x4A (measured ~500 ms on KZZI K98)
 };
 const Model kModels[] = {
     { { 0x03, 0x00, 0x00, 0x00, 0x02, 0x1C }, L"MCHOSE G87" },
@@ -158,6 +175,12 @@ const Model kModels[] = {
     { { 0x0A, 0x00, 0x00, 0x00, 0x00, 0x34 }, L"MCHOSE G87 V2" },
     { { 0x03, 0x00, 0x00, 0x00, 0x00, 0x6A }, L"Redragon Horus Pro" },
     { { 0x03, 0x00, 0x00, 0x00, 0x03, 0xDA }, L"Redragon Horus Pro V2" },
+    { { 0x03, 0x00, 0x00, 0x00, 0x01, 0x0A }, L"KZZI K98", true },
+    { { 0x03, 0x00, 0x00, 0x00, 0x01, 0x34 }, L"KZZI K87" },
+    { { 0x03, 0x00, 0x00, 0x00, 0x01, 0x68 }, L"KZZI I75" },
+    { { 0x03, 0x00, 0x00, 0x00, 0x01, 0x44 }, L"KZZI K75Lite" },
+    { { 0x03, 0x00, 0x00, 0x00, 0x01, 0xD7 }, L"KZZI K87Max" },
+    { { 0x0A, 0x00, 0x00, 0x00, 0x00, 0x02 }, L"KZZI K98Pro" },
 };
 
 BYTE Sum(const std::vector<BYTE>& b, size_t n) {
@@ -176,7 +199,8 @@ bool SendRequest(HidDev& d, BYTE cmd, BYTE packets) {
 }
 
 // Sends 13 <cmd> ... and waits for the matching reply, resending every 1.3 s within `totalMs`.
-bool Exchange(HidDev& d, BYTE cmd, std::vector<BYTE>& r, int totalMs) {
+// `firstPackets` chooses byte 2 on the first send (0x00 for AULA captures, 0x01 for M HUB / KzziHub).
+bool Exchange(HidDev& d, BYTE cmd, std::vector<BYTE>& r, int totalMs, BYTE firstPackets = 0) {
     const ULONGLONG start = GetTickCount64(), end = start + totalMs;  // single absolute deadline
     const int kResendMs = 1300;
     int sent = 0;
@@ -185,7 +209,7 @@ bool Exchange(HidDev& d, BYTE cmd, std::vector<BYTE>& r, int totalMs) {
         LONGLONG now = (LONGLONG)GetTickCount64();
         if (now >= (LONGLONG)end) return false;
         if (now >= (LONGLONG)start + (LONGLONG)sent * kResendMs) {
-            if (!SendRequest(d, cmd, (BYTE)(sent & 1))) return false;
+            if (!SendRequest(d, cmd, (BYTE)((sent + firstPackets) & 1))) return false;
             ++sent;
         }
         LONGLONG nextSend = (LONGLONG)start + (LONGLONG)sent * kResendMs;
@@ -206,14 +230,17 @@ bool Exchange(HidDev& d, BYTE cmd, std::vector<BYTE>& r, int totalMs) {
     }
 }
 
-// M HUB reads the model code from bytes 5..10. One user capture (myfinder-device-battery issue 476)
-// had it one byte earlier, so byte 4 is tried too. A code that matches neither leaves the model unknown.
-const wchar_t* IdentifyModel(HidDev& d) {
+// M HUB and KzziHub send 13 05 01 ... and read the model code from bytes 5..10. One user capture
+// (myfinder-device-battery issue 476) had it one byte earlier, so byte 4 is tried too. Sets `replied`
+// when a valid 0x05 response arrived so the caller can cache the outcome until the receiver is unplugged.
+const Model* IdentifyModel(HidDev& d, bool& replied) {
+    replied = false;
     std::vector<BYTE> r;
-    if (!Exchange(d, 0x05, r, 1300)) return nullptr;
+    if (!Exchange(d, 0x05, r, 1300, 1)) return nullptr;
+    replied = true;
     for (size_t off : { (size_t)5, (size_t)4 })
         for (const auto& m : kModels)
-            if (std::memcmp(&r[off], m.code, 6) == 0) return m.name;
+            if (std::memcmp(&r[off], m.code, 6) == 0) return &m;
     return nullptr;
 }
 
@@ -394,11 +421,31 @@ struct ReceiverState {
     bool answered = false;
     int misses = 0, backoffs = 0;
     ULONGLONG firstMiss = 0, nextTry = 0;
+    bool seen = false;
+    const Model* model = nullptr;
+    bool modelChecked = false;
+    DeviceStatus last;
+    bool haveLast = false;
+    ULONGLONG nextBatteryPoll = 0;
 };
 constexpr int kMissesBeforeBackoff = 3;
 constexpr ULONGLONG kBackoffAfterMs = 5 * 60 * 1000;  // keep asking for 5 minutes: the keyboard may be switched on late
 constexpr ULONGLONG kFirstBackoffMs = 5 * 60 * 1000;
 constexpr ULONGLONG kMaxBackoffMs = 60 * 60 * 1000;
+constexpr ULONGLONG kPauseMinIntervalMs = 25 * 1000;  // below the 30 s UI minimum: blocks startup/retry bursts, honors user interval
+constexpr DWORD kPauseIdleMs = 20 * 1000;           // wait for 20 s without user input before sending 0x4A
+
+DWORD InputIdleMs() {
+#ifdef _WIN32
+    LASTINPUTINFO lii{ sizeof(lii) };
+    if (!GetLastInputInfo(&lii)) return 0;  // fail safe: treat unknown input state as busy
+    const DWORD now = GetTickCount();
+    if ((LONG)(now - lii.dwTime) <= 0) return 0;
+    return now - lii.dwTime;
+#else
+    return kPauseIdleMs;
+#endif
+}
 
 // --- SC580 / SC580X mouse (cable 088D:062E, receiver 089D:062F) ---
 
@@ -588,28 +635,79 @@ void PollAula(PollContext& ctx) {
         if (!st.answered && st.nextTry && GetTickCount64() < st.nextTry) continue;
         bool tried = false, answered = false;
         if (IsAppleId(vid, pid) && !HasMchoseLayout(ctx, vid, pid)) continue;  // a SONiX dongle: sonix.cpp
+        if (!ctx.manualRefresh && st.modelChecked && st.model && st.model->pauseOnBattery) {
+            const bool tooSoon = st.nextBatteryPoll != 0 && GetTickCount64() < st.nextBatteryPoll;
+            const bool userBusy = st.seen && InputIdleMs() < kPauseIdleMs;
+            if (tooSoon || userBusy) {
+                if (st.haveLast)
+                    ctx.Add(st.last, vid, pid);
+                else
+                    ctx.Claim(vid, pid);
+                continue;
+            }
+        }
         for (const HidColl* c : ctx.Find(vid, pid, IsByCollection)) {
             HidDev d;
             if (!d.Open(*c)) continue;
-            // The generic receiver names carry a model code (M HUB asks no other 3554 / 41E4 device).
-            std::wstring product = HidProduct(*c);
-            bool generic = product.find(L"2.4G Wireless Receiver") != std::wstring::npos ||
-                           product.find(L"MCHOSE 2.4G Wireless") != std::wstring::npos;
+            const bool firstSeen = !st.seen;
+            st.seen = true;
+            // The generic receiver names carry a model code (M HUB and KzziHub ask no other 3554 / 41E4 device).
+            // Skip the extra USB product-string read once a known model is cached.
+            std::wstring product;
+            bool generic = false;
+            if (!st.modelChecked || !st.model) {
+                product = HidProduct(*c);
+                generic = product.find(L"2.4G Wireless Receiver") != std::wstring::npos ||
+                          product.find(L"MCHOSE 2.4G Wireless") != std::wstring::npos;
+            }
             // M HUB names a 05AC:024F keyboard from its product string ("K87", "K99"), so ask for the
-            // model code there whatever the name is.
-            const wchar_t* model = generic || IsAppleId(vid, pid) ? IdentifyModel(d) : nullptr;
+            // model code there whatever the name is. Cache once a valid 0x05 reply arrives until unplug.
+            if (!st.modelChecked && (generic || IsAppleId(vid, pid))) {
+                bool replied = false;
+                const Model* found = IdentifyModel(d, replied);
+                if (replied) {
+                    st.model = found;
+                    st.modelChecked = true;
+                    st.answered = true;
+                }
+            }
+            const Model* model = st.model;
+            const bool pauseOnBattery = model && model->pauseOnBattery;
+            if (!ctx.manualRefresh && pauseOnBattery) {
+                const ULONGLONG now = GetTickCount64();
+                const bool tooSoon = st.nextBatteryPoll != 0 && now < st.nextBatteryPoll;
+                const bool userBusy = !firstSeen && InputIdleMs() < kPauseIdleMs;
+                if (tooSoon || userBusy) {
+                    if (st.haveLast)
+                        ctx.Add(st.last, vid, pid);
+                    else
+                        ctx.Claim(vid, pid);
+                    answered = true;
+                    break;
+                }
+            }
             bool mchose = vid == 0x41E4 || IsAppleId(vid, pid) || model != nullptr;
             std::vector<BYTE> r;
             tried = true;
-            // Byte 2 alternates 00 / 01 on resends; M HUB sends 01, the AULA references 00.
-            if (!Exchange(d, 0x4A, r, 4000)) continue;
+            // M HUB and KzziHub send byte 2 = 0x01; AULA captures send 0x00 first. For pause-prone
+            // firmware, send a single 13 4A 01 frame (1.3 s deadline) so a sleeping board is not poked twice.
+            BYTE firstPackets = mchose ? 1 : 0;
+            int totalMs = pauseOnBattery ? 1300 : 4000;
+            if (!Exchange(d, 0x4A, r, totalMs, firstPackets)) {
+                if (pauseOnBattery) {
+                    st.haveLast = false;
+                    st.nextBatteryPoll = GetTickCount64() + kPauseMinIntervalMs;
+                    ctx.Claim(vid, pid);
+                }
+                continue;
+            }
             int level = r[5];
             if (level < 1 || level > 100) continue;
             answered = true;
             DeviceStatus s;
             s.key = L"aula:" + Hex4(vid) + L":" + Hex4(pid);
             if (model)
-                s.name = model;
+                s.name = model->name;
             else if (const wchar_t* requested = RequestedName(vid, pid))
                 s.name = requested;
             else if (IsAppleId(vid, pid) && !generic && !product.empty())
@@ -620,13 +718,19 @@ void PollAula(PollContext& ctx) {
             s.via = L"2.4 GHz receiver";
             s.charging = (r[6] >> 4) == 1;  // high nibble: AULA's 0x10 cable flag, M HUB's chargeStatus
             // With the cable in, the level stays where it was when charging began (an F84 read 17% for as
-            // long as it was wired), so it is not shown: the tray keeps the last level with the charging
-            // mark. 100 with the cable in is shown, as fully charged. This also covers the G98 V2 (41E4:2004),
-            // whose receiver answers a fixed 50 for the whole charge.
+            // long as it was wired; KZZI K98 voltage-inflates ~17% until unplugged), so it is not shown:
+            // the tray keeps the last level with the charging mark. 100 with the cable in is shown, as
+            // fully charged. This also covers the G98 V2 (41E4:2004), whose receiver answers a fixed 50.
             if (!s.charging || level == 100) s.percent = level;
+            if (s.charging && level == 100) s.full = true;  // lets ShouldNotifyCharged fire after charging without a level
             // An idle keyboard sometimes misses the 4 s deadline (4 of 15 polls on an F75 that was awake);
             // keep the last value instead of dropping the keyboard until the next poll.
             s.graceSec = 1800;
+            if (pauseOnBattery) {
+                st.last = s;
+                st.haveLast = true;
+                st.nextBatteryPoll = GetTickCount64() + kPauseMinIntervalMs;
+            }
             ctx.Add(s, vid, pid);
             break;
         }

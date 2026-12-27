@@ -38,9 +38,10 @@ std::vector<std::pair<USHORT, USHORT>> IgnoredDevices() {
 
 }  // namespace
 
-DevicePollSnapshot PollDevicesSnapshot() {
+DevicePollSnapshot PollDevicesSnapshot(bool manualRefresh) {
     DevicePollSnapshot snapshot;
     PollContext ctx;
+    ctx.manualRefresh = manualRefresh;
     ctx.seenBefore = &battery_history::KeysAtStartup();
     auto inventory = EnumHidInventory();
     ctx.colls = std::move(inventory.colls);

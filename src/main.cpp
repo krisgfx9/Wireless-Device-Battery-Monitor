@@ -135,6 +135,7 @@ const wchar_t* kSettingsKey = L"Software\\WirelessBattery";
 HINSTANCE g_inst;
 HWND g_hwnd;
 HANDLE g_refreshEvt, g_stopEvt, g_worker;
+std::atomic<bool> g_manualRefresh{ false };
 // Push-event emitters (PR #535): a Logitech mouse switched on behind a receiver that stays plugged in
 // produces no Windows event, so without them it would only show up at the next poll.
 std::vector<std::unique_ptr<IEventSource>> g_sources;
@@ -3473,7 +3474,7 @@ std::vector<settings_window::Device> SettingsDevices() {
 
 void InitSettingsWindow() {
     settings_window::SetSource({ SettingsDevices, SettingsContent, [] { return std::make_pair((int)GoneDevices().size(), (int)g_unsupported.size()); },
-                                 SetDeviceName, [] { SetEvent(g_refreshEvt); } });
+                                 SetDeviceName, [] { g_manualRefresh = true; SetEvent(g_refreshEvt); } });
 }
 
 // ---- the menu ---------------------------------------------------------------------------------------------------
@@ -3595,7 +3596,7 @@ void ShowMenu() {
     memory_trim::Soon();
     switch (cmd) {
         case 0: return;
-        case ID_REFRESH: SetEvent(g_refreshEvt); return;
+        case ID_REFRESH: g_manualRefresh = true; SetEvent(g_refreshEvt); return;
         case ID_DASHBOARD: OpenDashboard(); return;
         case ID_DEVICE_HELP: settings_window::Show(settings_window::kHelp); return;
         case ID_SUPPORT: OpenSupportPage(); return;
@@ -3749,7 +3750,8 @@ void RequestMonitor(refresh_policy::Mode mode, std::set<std::wstring> keys) {
 // than dimming the readout for a whole interval, so a poll with a device missing or without a level is
 // repeated once and both results are merged, the fresher reading winning (PR #303).
 DevicePollSnapshot PollWithRetry() {
-    DevicePollSnapshot first = PollDevicesSnapshot();
+    const bool manual = g_manualRefresh.exchange(false);
+    DevicePollSnapshot first = PollDevicesSnapshot(manual);
     bool incomplete = first.devices.empty();
     // Bound drivers classify failures themselves and have their own bounded retry policy.
     for (const auto& s : first.devices)
