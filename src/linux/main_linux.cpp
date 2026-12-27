@@ -557,6 +557,9 @@ void AddMenuProperties(GVariantBuilder& props, const MenuNode* n) {
     }
     if (n->separator) {
         g_variant_builder_add(&props, "{sv}", "type", g_variant_new_string("separator"));
+        g_variant_builder_add(&props, "{sv}", "label", g_variant_new_string(""));
+        g_variant_builder_add(&props, "{sv}", "enabled", g_variant_new_boolean(FALSE));
+        g_variant_builder_add(&props, "{sv}", "visible", g_variant_new_boolean(TRUE));
         return;
     }
     g_variant_builder_add(&props, "{sv}", "label", g_variant_new_string(n->label.c_str()));
@@ -751,7 +754,7 @@ void RebuildMenu() {
     g.menuRevision++;
     if (g.conn)
         g_dbus_connection_emit_signal(g.conn, nullptr, kMenuPath, "com.canonical.dbusmenu",
-                                      "LayoutUpdated", g_variant_new("(ii)", g.menuRevision, 0), nullptr);
+                                      "LayoutUpdated", g_variant_new("(ui)", (guint32)g.menuRevision, 0), nullptr);
 }
 
 void RecomputePresentation() {
@@ -862,6 +865,7 @@ static const char* kMenuXml =
     "<arg type='i' name='parentId' direction='in'/>"
     "<arg type='i' name='recursionDepth' direction='in'/>"
     "<arg type='as' name='propertyNames' direction='in'/>"
+    "<arg type='u' name='revision' direction='out'/>"
     "<arg type='(ia{sv}av)' name='layout' direction='out'/>"
     "</method>"
     "<method name='GetGroupProperties'>"
@@ -882,9 +886,9 @@ static const char* kMenuXml =
     "</method>"
     "<method name='AboutToShow'><arg type='i' name='id' direction='in'/>"
     "<arg type='b' name='needUpdate' direction='out'/></method>"
-    "<signal name='LayoutUpdated'><arg type='i' name='revision'/>"
+    "<signal name='LayoutUpdated'><arg type='u' name='revision'/>"
     "<arg type='i' name='parent'/></signal>"
-    "<property name='Revision' type='i' access='read'/>"
+    "<property name='Revision' type='u' access='read'/>"
     "<property name='TextDirection' type='s' access='read'/>"
     "</interface></node>";
 
@@ -931,7 +935,8 @@ static void dbusmenu_method_call(GDBusConnection*, const gchar*, const gchar*, c
         GVariant* names = nullptr;
         g_variant_get(params, "(ii@as)", &parent, &depth, &names);
         GVariantBuilder ret;
-        g_variant_builder_init(&ret, G_VARIANT_TYPE("((ia{sv}av))"));
+        g_variant_builder_init(&ret, G_VARIANT_TYPE("(u(ia{sv}av))"));
+        g_variant_builder_add(&ret, "u", (guint32)g.menuRevision);
         g_variant_builder_add_value(&ret, BuildLayout(parent, depth));
         g_dbus_method_invocation_return_value(inv, g_variant_builder_end(&ret));
         g_variant_unref(names);
@@ -1008,7 +1013,7 @@ static void dbusmenu_method_call(GDBusConnection*, const gchar*, const gchar*, c
 
 static GVariant* dbusmenu_get_property(GDBusConnection*, const gchar*, const gchar*, const gchar*,
                                        const gchar* name, GError**, gpointer) {
-    if (!strcmp(name, "Revision")) return g_variant_new_int32(g.menuRevision);
+    if (!strcmp(name, "Revision")) return g_variant_new_uint32((guint32)g.menuRevision);
     if (!strcmp(name, "TextDirection")) return g_variant_new_string(i18n::IsRtl() ? "rtl" : "ltr");
     return nullptr;
 }
