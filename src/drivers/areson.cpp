@@ -5,8 +5,10 @@
 //            [08][04][00 ...][checksum]  checksum = 0x55 - sum(bytes 0..15)
 //   reply    input report on the FF01:0000 collection of interface 1:
 //            [09][04][00][..][..][..][level][charging][00 ...][checksum]
-//            the whole frame sums to 0x55 (mod 256); level is 0..10 -> 0..100%
+//            the whole frame sums to 0x55 (mod 256); on the older receivers level is 0..10 -> 0..100%
 //            (the official software showed 80% for level 8); charging is any non-zero byte.
+//            the Xtrfy M8W on FA48 uses the same reply layout but puts a whole percentage in byte 6
+//            (captured: 09 04 00 00 00 02 37 00 00 00 00 00 00 00 00 00 0F -> 55%).
 // Sources:
 //  * https://github.com/Qehbr/m913-ctl (M913 Linux driver: 17-byte frames, 0x55 checksum)
 //  * https://github.com/Doomguy-BFG9000/redragon-m913-battery-tray (M913 battery reader)
@@ -17,21 +19,27 @@
 // FA99 is the Xtrfy M4 RGB Wireless (device request #2448, untested), FA09 covers the Redragon
 // Sniper Pro and M801P-RGB (device requests #3740, #2230, #4319, untested): their dumps list the
 // same two collections, if1 FF02:0002 with a 17-byte feature report and if1 FF01:0000 with 17-byte
-// input reports.
+// input reports. FA48 is the Xtrfy M8W receiver: its GetPower reply was read on this machine, see
+// docs/areson.md.
 #include "drivers.h"
 
 namespace {
 
 // One GetPower exchange. percent is 0..100, or -1 when the mouse never answered.
-// `flexible` also accepts the sibling Fantech reply layout (level 0..100 directly), used by some
-// 25A7 receivers such as the Xtrfy M4 (FA99): the level is then at byte 5/6 instead of byte 6 in
-// tens. Both variants answer the same read-only 08 04 request, so nothing new is sent to the mouse.
+// All variants answer the same read-only 08 04 request, so nothing new is sent to the mouse.
 struct Power {
     int percent = -1;
     bool charging = false;
 };
 
-bool QueryPower(HidDev& cmd, HidDev& reply, Power& out, bool flexible) {
+enum class PowerScale {
+    Tens,      // 09 04 00 reply, level at byte 6 in 10% steps (older Areson receivers)
+    Percent,   // 09 04 00 reply, level at byte 6 as a whole percentage (Xtrfy M8W on FA48)
+    Flexible,  // Xtrfy M4 (FA99): keep the tens path and also accept the sibling Fantech layouts,
+               // whose level is a plain percentage at byte 5/6 or byte 4/5, or at byte 6/7 without the 09 id
+};
+
+bool QueryPower(HidDev& cmd, HidDev& reply, Power& out, PowerScale scale) {
     std::vector<BYTE> req(17, 0);
     req[0] = 0x08;  // report id
     req[1] = 0x04;  // GetPower
@@ -46,12 +54,21 @@ bool QueryPower(HidDev& cmd, HidDev& reply, Power& out, bool flexible) {
         if (reply.Read(r, 1800) < 17) continue;  // asleep or out of range
         unsigned total = 0;
         for (BYTE b : r) total += b;
-        if ((total & 0xFF) == 0x55 && r[0] == 0x09 && r[1] == 0x04 && r[2] == 0x00 && r[6] <= 10) {
-            out.percent = Clamp100(r[6] * 10);  // Areson: level in tens (0..10)
-            out.charging = r[7] != 0;
-            return true;
+        if ((total & 0xFF) == 0x55 && r[0] == 0x09 && r[1] == 0x04 && r[2] == 0x00) {
+            if (scale == PowerScale::Percent) {
+                // Same status/length header as the tens replies, but 0x37 is 55, not 550.
+                if (r[6] <= 100) {
+                    out.percent = r[6];
+                    out.charging = r[7] != 0;
+                    return true;
+                }
+            } else if (r[6] <= 10) {
+                out.percent = Clamp100(r[6] * 10);  // Areson: level in tens (0..10)
+                out.charging = r[7] != 0;
+                return true;
+            }
         }
-        if (flexible) {
+        if (scale == PowerScale::Flexible) {
             // Fantech-style reply: the command byte can be at index 0 or 1, and the level is
             // a plain percentage. Accepted only for products we know need it (FA99).
             auto plausible = [&](size_t level, size_t charge) {
@@ -79,11 +96,14 @@ bool Probe(PollContext& ctx, const HidColl& cmdColl, const HidColl& replyColl, U
     HidDev reply;
     if (!reply.Open(replyColl)) return false;
     Power p;
-    if (!QueryPower(cmd, reply, p, pid == 0xFA99)) return false;
+    PowerScale scale = pid == 0xFA48 ? PowerScale::Percent : pid == 0xFA99 ? PowerScale::Flexible : PowerScale::Tens;
+    if (!QueryPower(cmd, reply, p, scale)) return false;
 
     DeviceStatus s;
     s.key = L"areson:" + Hex4(vid) + L":" + Hex4(pid);
-    s.name = pid == 0xFA99 ? L"Xtrfy M4 RGB Wireless" : L"Redragon wireless mouse";
+    if (pid == 0xFA99) s.name = L"Xtrfy M4 RGB Wireless";
+    else if (pid == 0xFA48) s.name = L"Xtrfy M8W Wireless";
+    else s.name = L"Redragon wireless mouse";
     s.kind = DeviceKind::Mouse;
     s.via = L"2.4 GHz receiver";
     s.percent = p.percent;
@@ -97,8 +117,9 @@ bool Probe(PollContext& ctx, const HidColl& cmdColl, const HidColl& replyColl, U
 
 void PollAreson(PollContext& ctx) {
     for (auto [vid, pid] : ctx.Products(0x25A7)) {
-        // FA4A, FA09 and FA0A/FA34/FA48/FA49/FA55: the same two collections as FA07 / FA08; their
-        // level scale is not confirmed yet.
+        // FA4A, FA09 and FA0A/FA34/FA49/FA55 share the two collections and still use the tens
+        // parser until a reply is captured. FA48 also shares them but measured as a whole
+        // percentage; FA99 additionally accepts its sibling percentage layouts.
         if (pid != 0xFA07 && pid != 0xFA08 && pid != 0xFA09 && pid != 0xFA0A && pid != 0xFA34 &&
             pid != 0xFA48 && pid != 0xFA49 && pid != 0xFA55 && pid != 0xFA99 && pid != 0xFA4A) continue;  // FA7B/FA7C: another scale
         bool done = false;
