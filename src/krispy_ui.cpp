@@ -358,7 +358,6 @@ HDC TextDc(int w, int h) {
         g_textDc = CreateCompatibleDC(nullptr);
         SetBkMode(g_textDc, TRANSPARENT);
         SetTextColor(g_textDc, RGB(255, 255, 255));
-        SetGraphicsMode(g_textDc, GM_ADVANCED);
     }
     if (w > g_textW || h > g_textH) {
         w = (std::max(w, g_textW) + 63) & ~63, h = (std::max(h, g_textH) + 15) & ~15;
@@ -388,73 +387,66 @@ std::vector<std::unique_ptr<IconMask>> g_icons;
 }  // namespace
 
 namespace {
-// GDI rounds every letter to whole pixels, which spaces small text badly. So text is drawn four times as wide (the
-// height keeps its hinting, so it stays sharp) and squeezed back.
-constexpr int kWide = 4;
+// Use the same high-resolution font for measuring and painting. Sampling only across the line leaves
+// horizontal strokes and diagonals (especially in small CJK labels) snapped to whole rows.
+constexpr int kTextScale = 4;
+unsigned char TextCoverage(const std::uint32_t* p, int stride) {
+    unsigned sum = 0;
+    for (int y = 0; y < kTextScale; ++y)
+        for (int x = 0; x < kTextScale; ++x) sum += (p[y * stride + x] >> 8) & 255;
+    constexpr int samples = kTextScale * kTextScale;
+    return (unsigned char)((sum + samples / 2) / samples);
+}
+
 struct Ink {
     int w = 0, h = 0, pad = 0, ascent = 0;  // real px; the text starts `pad` from the left
     float width = 0;
     std::vector<unsigned char> a;
 };
-void Widen(HDC dc, bool on) {
-    const XFORM m{ on ? (FLOAT)kWide : 1.0f, 0, 0, 1, 0, 0 };
-    SetWorldTransform(dc, &m);
-}
 Ink DrawInk(const std::wstring& s, int fpx, int weight, bool display, int border, float tracking) {
     Ink o;
-    HFONT font = Font(fpx, weight, display);
+    constexpr int scale = kTextScale;
     o.width = TextWidth(s, (float)fpx, weight, display ? Display : Body) + tracking * s.size();
     o.pad = border + fpx / 4 + 1;
     o.w = (int)std::ceil(o.width) + 2 * o.pad;
-    HDC dc = TextDc(o.w * kWide, fpx * 2 + 2 * border + 8);
-    SelectObject(dc, font);
-    TEXTMETRICW tm;
-    GetTextMetricsW(dc, &tm);
-    o.h = std::min<int>(g_textH, tm.tmHeight + 2 * border);
-    o.ascent = border + tm.tmAscent;
-    const int span = std::min(g_textW, o.w * kWide);
+    const int span = o.w * scale;
+    HDC dc = TextDc(1, 1);
+    SelectObject(dc, Font(fpx * scale, weight, display));
+    TEXTMETRICW tm{};
+    if (!GetTextMetricsW(dc, &tm)) return {};
+    o.h = (tm.tmHeight + scale - 1) / scale + 2 * border;
+    o.ascent = border + (tm.tmAscent + scale / 2) / scale;
+    TextDc(span, o.h * scale);
+    if (!g_textPx || span > g_textW || o.h * scale > g_textH) return {};
     GdiFlush();
-    for (int y = 0; y < o.h; ++y) std::memset(g_textPx + (size_t)y * g_textW, 0, (size_t)span * 4);
-    Widen(dc, true);
-    if (tracking == 0) TextOutW(dc, o.pad, border, s.c_str(), (int)s.size());
+    for (int y = 0; y < o.h * scale; ++y) std::memset(g_textPx + (size_t)y * g_textW, 0, (size_t)span * 4);
+    if (tracking == 0) TextOutW(dc, o.pad * scale, border * scale, s.c_str(), (int)s.size());
     else {
-        Widen(dc, false);
         for (size_t i = 0; i < s.size(); ++i) {
-            const float x = o.pad + (i ? TextWidth(s.substr(0, i), (float)fpx, weight, display ? Display : Body) : 0) + tracking * i;
-            SelectObject(dc, font);
-            const XFORM m{ (FLOAT)kWide, 0, 0, 1, x * kWide, 0 };
-            SetWorldTransform(dc, &m);
-            TextOutW(dc, 0, border, &s[i], 1);
+            SIZE prefix{};
+            if (i) GetTextExtentPoint32W(dc, s.c_str(), (int)i, &prefix);
+            const int x = o.pad * scale + prefix.cx + (int)std::lround(tracking * i * scale);
+            TextOutW(dc, x, border * scale, &s[i], 1);
         }
     }
-    Widen(dc, false);
     GdiFlush();
-    o.a.assign((size_t)o.w * o.h, 0);
-    for (int y = 0; y < o.h; ++y)
-        for (int x = 0; x < o.w && (x + 1) * kWide <= span; ++x) {
-            const std::uint32_t* p = g_textPx + (size_t)y * g_textW + (size_t)x * kWide;
-            unsigned v = 0;
-            for (int i = 0; i < kWide; ++i) v += (p[i] >> 8) & 255;
-            o.a[(size_t)y * o.w + x] = (unsigned char)(v / kWide);
-        }
+    o.a.resize((size_t)o.w * o.h);
+    for (int y = 0; y < o.h; ++y) {
+        const std::uint32_t* row = g_textPx + (size_t)y * scale * g_textW;
+        for (int x = 0; x < o.w; ++x)
+            o.a[(size_t)y * o.w + x] = TextCoverage(row + x * scale, g_textW);
+    }
     return o;
 }
 }  // namespace
 
 float TextWidth(const std::wstring& s, float px, int weight, Face face) {
-    const int size = std::max(1, (int)(px + 0.5f)), big = size < 40 ? 8 : 2;  // measured large: no rounding
+    const int size = std::max(1, (int)(px + 0.5f));
     HDC dc = TextDc(1, 1);
-    SelectObject(dc, Font(size * big, weight, IsDisplay(face, px)));
+    SelectObject(dc, Font(size * kTextScale, weight, IsDisplay(face, px)));
     SIZE z{};
     GetTextExtentPoint32W(dc, s.c_str(), (int)s.size(), &z);
-    float w = z.cx / (float)big;
-    // Chinese, Japanese and Korean letters come from another font, which Windows draws wider at small sizes.
-    if (std::any_of(s.begin(), s.end(), [](wchar_t ch) { return ch >= 0x2E80; })) {
-        SelectObject(dc, Font(size, weight, IsDisplay(face, px)));
-        GetTextExtentPoint32W(dc, s.c_str(), (int)s.size(), &z);
-        w = std::max(w, (float)z.cx);
-    }
-    return w;
+    return z.cx / (float)kTextScale;
 }
 
 void Trim() {
