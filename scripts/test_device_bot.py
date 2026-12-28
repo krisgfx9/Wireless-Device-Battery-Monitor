@@ -111,6 +111,24 @@ class ClassifyTests(unittest.TestCase):
         r = dr.classify(ROOT, "Device: X\nIDs 4321:0003\nHID: (no HID collections found)")
         self.assertEqual(r["classification"], "needs-info")
 
+    def test_dell_universal_receiver_is_known_unsupported(self):
+        r = self.classify("413C:2514", "if2 FF00:0000 32/0/0, if2 FF01:0001 0/0/32", "Dell Universal Receiver")
+        self.assertEqual(r["classification"], "unsupported")
+        self.assertIn("status:unsupported", r["labels"])
+        self.assertNotIn("status:needs-capture", r["labels"])
+        self.assertIn("Universal Pairing", r["comment"])
+
+    def test_logitech_c542_is_known_unsupported(self):
+        r = self.classify("046D:C542", "if-1 0001:0002 7/0/0, if-1 0001:0000 0/0/8", "Wireless Receiver")
+        self.assertEqual(r["classification"], "unsupported")
+        self.assertIn("status:unsupported", r["labels"])
+        self.assertNotIn("status:supported", r["labels"])
+        self.assertIn("C-U0019", r["comment"])
+
+    def test_other_logitech_pid_is_still_wildcard(self):
+        r = self.classify("046D:C548", "if0 0001:0002 8/0/0", "USB Receiver")
+        self.assertEqual(r["classification"], "wildcard")
+
 
 class ApplyTests(unittest.TestCase):
     def setUp(self):

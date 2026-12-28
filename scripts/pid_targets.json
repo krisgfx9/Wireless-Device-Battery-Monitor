@@ -7,6 +7,10 @@
         "33E4": "Kysona", "3710": "Kysona", "35BB": "Kysona", "3151": "AJAZZ", "249A": "AJAZZ",
         "248A": "AJAZZ", "5253": "MCHOSE", "04A5": "ZOWIE"
     },
+    "known_unsupported": {
+        "413C:2514": "Dell Universal Receiver: Dell's Universal Pairing protocol only carries pairing, not battery status (see README Limitations and pwr-Solaar/Solaar#471).",
+        "046D:C542": "Logitech C-U0019 Wireless Receiver: no HID++; feature report 5 is pairing/EMI/memory access and carries no battery level (see README Limitations and pwr-Solaar/Solaar#1835)."
+    },
     "targets": {
         "sonix": {
             "label": "SONiX keyboard dongle",

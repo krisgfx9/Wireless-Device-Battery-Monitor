@@ -12,7 +12,8 @@ maintainer asks it to.
    | Verdict | Meaning |
    |---|---|
    | `listed` | The VID:PID is already in a driver. |
-   | `wildcard` | A driver reads every product of that vendor, so it should already work. |
+   | `unsupported` | The VID:PID is known not to expose a battery level (`known_unsupported` in `scripts/pid_targets.json`), so no capture is needed. |
+   | `wildcard` | A driver reads every product of that vendor, so it should already work (unless the VID:PID is listed under `known_unsupported`). |
    | `pid-add` | It fits a known driver's table. Confidence `high` or `medium`. |
    | `needs-review` | It fits more than one driver; a maintainer picks. |
    | `family` / `family-relaxed` | The opt-in auto-detect option should read it. |
