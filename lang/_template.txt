@@ -665,7 +665,6 @@ Something is wrong =
 Style = 
 Taskbars = 
 Try it = 
-Until 10 January = 
 Volume of each app = 
 What it shows = 
 What you can do = 
@@ -699,27 +698,8 @@ Drag to move, right-click when done =
 No battery info found = 
 Right-click to request support = 
 
-# Christmas tree and string lights
-3D glass = 
+# Look and window settings
 Always on top = 
-Bulb size = 
-Bulb style = 
-Café = 
 Classic = 
-Hide string lights = 
-Ice = 
-Screen = 
-Screen {n} = 
-Simple = 
-Twinkle = 
-Warm = 
-Chase = 
-Christmas tree = 
-Fade = 
-Falling snow = 
-Hide Christmas tree = 
-Snow under the pot = 
-Steady = 
-String lights = 
 Size on the taskbar = 
 Small: as in version 1.1.4 = 

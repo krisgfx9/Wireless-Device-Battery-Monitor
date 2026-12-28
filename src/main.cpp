@@ -45,8 +45,6 @@
 #include "refresh_policy.h"
 #include "memory_trim.h"
 #include "greeting.h"
-#include "xmas_lights.h"
-#include "xmas_tree.h"
 #include "device_prefs.h"
 #include "icon_image.h"
 #include "report.h"
@@ -3418,9 +3416,6 @@ settings_window::Content GeneralPage() {
     Row language = PickRow(T(L"Language"), std::move(languages));
     if (choice.empty()) language.value = T(L"Automatic");
     c.right = { { T(L"Language"), { std::move(language), ButtonRow(T(L"Missing yours?"), { { T(L"Add your own language..."), [] { i18n::OpenUserFolder(); } } }) }, L"" } };
-    if (xmas_tree::InSeason())
-        c.right.push_back({ T(L"Until 10 January"), { SwitchRow(T(L"Christmas tree"), xmas_tree::Showing(), [] { xmas_tree::Command(xmas_tree::kMenuId); }),
-                                                    SwitchRow(T(L"String lights"), xmas_lights::Showing(), [] { xmas_tree::Command(xmas_tree::kLightsMenuId); }) }, L"" });
     if (greeting::Today()) c.right.push_back({ T(L"Merry Krismas"), { ButtonRow(T(L"Krismas greeting"), { { T(L"Play"), [] { greeting::Play(); } } }) }, L"" });
     return c;
 }
@@ -4574,7 +4569,6 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdLine, int) {
     game_overlay::SetLook(small_art::Overlay);
     game_overlay::Init(inst, 1, L"BatteryHubOverlay");
     InitSettingsWindow();
-    xmas_tree::Start();
     g_worker = CreateThread(nullptr, 0, Worker, nullptr, 0, nullptr);
     if (!g_demo) {
         auto idle = std::make_unique<controller_idle::Disconnector>(
