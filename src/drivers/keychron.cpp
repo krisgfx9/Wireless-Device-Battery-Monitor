@@ -44,6 +44,9 @@
 // A7 31 with an empty payload; it answers A4 with VIA's "unhandled" FF. Firmware patched as described
 // in docs/keychron_keyboard_firmware/q6_ultra_8k.md answers A7 31 [battery %][charging] like the
 // Nape Pro, over the receiver and on the USB cable. Checked on a real Q6 Ultra 8K ANSI (v1.0.4).
+// The JD Jingzao JZM5 (362D:D20F) on its own Link-KM receiver (362D:D107) uses the same protocol: B6 03 lists
+// the receiver slots, B4 06 reports battery/charging. Verified on hardware (2.4 GHz, not charging). Protocol notes
+// for this mouse: github.com/V-Conet/wukong-driver (docs/PROTOCOL.md); Windows collections: BrimDeck issue #640.
 #include "drivers.h"
 
 namespace {
@@ -407,6 +410,39 @@ void PollBm25(PollContext& ctx) {
     }
 }
 
+constexpr USHORT kJingzaoVid = 0x362D;
+constexpr USHORT kJzm5Link = 0xD107;    // "Wireless Link-KM" receiver
+constexpr USHORT kJzm5InSlot = 0xD20F;  // product id of the JZM5 in a receiver slot
+
+// JD Jingzao JZM5 on its 2.4 GHz receiver: the same B5 03 / B3 06 queries as a Keychron mouse on a Link-KM.
+void PollJzm5(PollContext& ctx) {
+    for (const HidColl* c : ctx.Find(kJingzaoVid, kJzm5Link, [](const HidColl& c) {
+        return c.page() == 0xFFC1 && c.usage() == 1 && c.inLen() == 64 && c.outLen() == 64;
+    })) {
+        HidDev d;
+        if (!d.Open(*c)) continue;
+        std::vector<BYTE> r;
+        if (!UltraQuery(d, kUltraReceiverReport, 0x03, r, 0xB6)) continue;
+        bool connected = false;
+        for (int off : {3, 8, 13})
+            connected = connected || ((r[off] | (r[off + 1] << 8)) == kJingzaoVid &&
+                                      (r[off + 2] | (r[off + 3] << 8)) == kJzm5InSlot && r[off + 4] == 1);
+        if (!connected || !UltraQuery(d, kUltraMouseReport, 0x06, r, 0xB4)) continue;
+        const BYTE power = r[20];  // payload byte 19
+        const int percent = power & 0x7F;
+        if (percent < 1 || percent > 100) continue;
+        DeviceStatus s;
+        s.key = L"jingzao:" + Hex4(kJzm5InSlot);
+        s.name = L"JZM5";
+        s.kind = DeviceKind::Mouse;
+        s.via = L"2.4 GHz receiver";
+        s.percent = percent;
+        s.charging = (power & 0x80) != 0;
+        ctx.Add(s, kJingzaoVid, kJzm5Link);
+        return;
+    }
+}
+
 bool IsRawHid(const HidColl& c) { return c.page() == 0xFF60 && c.usage() == 0x61 && c.outLen() == 33; }
 
 // A7 31 -> [A7][31][battery %][charging]. Stock firmware echoes the request with zeros: rejected.
@@ -464,6 +500,7 @@ void PollKeychron(PollContext& ctx) {
     PollLegacy(ctx);
     PollUltraLink(ctx);
     PollBm25(ctx);
+    PollJzm5(ctx);
     PollUltraKeyboard(ctx);
     for (auto [vid, pid] : ctx.Products(0x3434)) {
         for (const HidColl* c : ctx.Find(vid, pid, [](const HidColl& c) { return c.page() >= 0xFF00 && c.outLen() == 65 && c.inLen() == 65; })) {

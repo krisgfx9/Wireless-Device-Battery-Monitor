@@ -408,6 +408,34 @@ int main() {
     assert(ctx.out[0].percent == 13 && ctx.out[0].charging && ctx.out[0].via == L"USB cable");
     assert((writes == std::vector<std::vector<BYTE>>{ kUltraAskBase }));
 
+    // JD Jingzao JZM5 (slot 362D:D20F) on its Link-KM receiver (362D:D107), captured B6 03 and B4 06 replies.
+    auto jzm5Receiver = UltraCollection();
+    jzm5Receiver.vid = 0x362D;
+    jzm5Receiver.pid = 0xD107;
+    const auto jzm5Slot = UltraReply(0xB6, 0x03,
+        { { 1, 1 }, { 2, 0x2D }, { 3, 0x36 }, { 4, 0x0F }, { 5, 0xD2 }, { 6, 1 } });
+    ctx = Poll(jzm5Receiver, { { { 0xB5, 0x03 }, jzm5Slot },
+                               { { 0xB3, 0x06 }, UltraReply(0xB4, 0x06, { { 19, 0x40 } }) } });
+    assert((writes == std::vector<std::vector<BYTE>>{ kUltraAskSlots, kUltraAskBase }));
+    assert(ctx.out.size() == 1 && ctx.out[0].key == L"jingzao:D20F" && ctx.out[0].name == L"JZM5");
+    assert(ctx.out[0].percent == 64 && !ctx.out[0].charging && ctx.out[0].kind == DeviceKind::Mouse);
+    ctx = Poll(jzm5Receiver, { { { 0xB5, 0x03 }, jzm5Slot },
+                               { { 0xB3, 0x06 }, UltraReply(0xB4, 0x06, { { 19, 0xC0 } }) } });
+    assert(ctx.out.size() == 1 && ctx.out[0].percent == 64 && ctx.out[0].charging);
+    for (BYTE bad : { 0, 101 }) {
+        ctx = Poll(jzm5Receiver, { { { 0xB5, 0x03 }, jzm5Slot },
+                                   { { 0xB3, 0x06 }, UltraReply(0xB4, 0x06, { { 19, bad } }) } });
+        assert(ctx.out.empty() && ctx.claimed.empty());
+    }
+    // Mouse disconnected, or another product in the slot: B3 06 is not sent.
+    for (auto [at, v] : { std::pair<int, BYTE>{ 7, 0 }, std::pair<int, BYTE>{ 5, 0x10 } }) {
+        auto slot = jzm5Slot;
+        slot[at] = v;
+        ctx = Poll(jzm5Receiver, { { { 0xB5, 0x03 }, slot },
+                                   { { 0xB3, 0x06 }, UltraReply(0xB4, 0x06, { { 19, 0x40 } }) } });
+        assert(ctx.out.empty() && (writes == std::vector<std::vector<BYTE>>{ kUltraAskSlots }));
+    }
+
     // M6 / M6S on Link-KM (D026, slot pid D064, issue #298): same queries, its own key.
     auto m6Slot = bm25Slot;
     m6Slot[5] = 0x64;
