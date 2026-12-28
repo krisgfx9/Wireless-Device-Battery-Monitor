@@ -310,6 +310,12 @@ def classify(root, body):
             f"`{key}` is already in the driver source ({', '.join(listed_in[:3])}). If the app still shows no battery, "
             "update to the latest release; if it is the latest, attach a `BatteryHub.exe --dump`.")}
 
+    known_unsupported = {k.upper(): v for k, v in load_config(root).get("known_unsupported", {}).items()}
+    if key in known_unsupported:
+        return {**result, "classification": "unsupported", "labels": labels + ["status:unsupported"], "comment": (
+            f"`{key}` is known not to expose a battery level: {known_unsupported[key]} "
+            "No capture is needed; see the Limitations section of the README.")}
+
     if not request.collections:
         return {**result, "classification": "needs-info", "labels": labels + ["status:needs-info"], "comment": (
             f"`{key}` came without its HID layout. Paste the text the app copies (tray menu -> \"No battery info\" -> "
