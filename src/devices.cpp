@@ -80,6 +80,7 @@ DevicePollSnapshot PollDevicesSnapshot() {
     PollIChipKeyboard(ctx);
     PollCherry(ctx);
     PollNuphy(ctx);
+    PollTicktypeEvo75s(ctx);  // before generic fallbacks; distinct Gcome GetFunc reply from NuPhy
     PollWobkey(ctx);
     PollNuphyHalo96(ctx);
     PollCrociris(ctx);

@@ -101,6 +101,7 @@ set(WB_PORTABLE_DRIVERS
     steelseries.cpp
     steelseries_elite.cpp
     switch_pro.cpp
+    ticktype_evo75s.cpp
     turtlebeach.cpp
     vaxee.cpp
     vgn.cpp
