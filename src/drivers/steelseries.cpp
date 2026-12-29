@@ -92,7 +92,7 @@ bool NovaFamily(HidDev& d, USHORT pid, DeviceStatus& s) {
     std::vector<BYTE> r;
     if (!WriteRead(d, { 0x00, 0xB0 }, r) || r.size() < 7) return false;
     if (In(pid, { 0x220E, 0x2212, 0x2216, 0x2236 })) {  // Arctis 7+
-        s = Headset(pid, L"SteelSeries Arctis 7+");
+        s = Headset(pid, pid == 0x2212 ? L"SteelSeries Arctis 7P+" : L"SteelSeries Arctis 7+");
         s.connected = r[1] != 0x01;
         s.percent = MapTo100(r[2], 0, 4);
         s.charging = r[3] == 0x01;
