@@ -15,9 +15,12 @@
 //  * About 1 query in 100 is dropped and never answered (measured: none of those answered within 3 s),
 //    so the query is resent; Command Center likewise retries. A headset that still does not answer is
 //    left out of the results so the tray keeps its last level for graceSec instead of flickering.
-// The Alienware Pro Wireless Gaming Headset's dongle (413C:A529) has the same collection (interface 5,
-// FF13:0001, 62-byte reports), so it gets the same query. That is inferred from the layout, not confirmed on
-// one; a reply without the right header and checksum is ignored.
+// The Pro dongle (413C:A529) uses interface 5, FF13:0001, 62-byte reports.
+// On one device, 06 C0 0A yielded these 15-byte prefixes at 33%:
+//   07 C0 0A 0A 00 00 21 00 00 FC 0D 21 00 02 F9 (battery);
+//   07 C0 0A 0A 00 00 21 01 00 FC 0D 21 00 02 F8 (charging indicated).
+// XOR bytes 3..14 was zero. Other states, including 0%, need validation.
+// See https://github.com/romain-ncls/awpro/blob/main/src/protocol.rs
 // In Bluetooth mode (413C:A514) Windows keeps the level itself, so PollBluetooth covers it.
 #include "drivers.h"
 
@@ -31,7 +34,7 @@ struct Dongle {
 };
 constexpr Dongle kDongles[] = {
     { 0xA515, L"Alienware AW920H" },
-    { 0xA529, L"Alienware Pro Wireless Headset" },  // untested
+    { 0xA529, L"Alienware Pro Wireless Headset" },  // limited validation on one device
 };
 constexpr BYTE kRequestId = 0x06, kReplyId = 0x07;
 constexpr BYTE kBatteryCmd0 = 0xC0, kBatteryCmd1 = 0x0A;
@@ -49,7 +52,20 @@ struct Battery {
 };
 
 // Decodes a battery reply the way Command Center does; false when `r` is not a valid one.
-bool DecodeBattery(const std::vector<BYTE>& r, Battery& b) {
+bool DecodeBattery(const std::vector<BYTE>& r, Battery& b, bool pro) {
+    if (pro) {
+        // Experimental A529 response: checksum and charge require further device validation.
+        if (r.size() < 15 || r[0] != kReplyId || r[1] != kBatteryCmd0 || r[2] != kBatteryCmd1) return false;
+        if (r[3] != 0x0A || r[4] != 0 || r[5] != 0 || r[6] == 0 || r[6] > 100 || r[7] > 1) return false;
+        BYTE x = 0;
+        for (int i = 3; i <= 14; ++i) x ^= r[i];
+        if (x != 0) return false;
+        b.percent = r[6];
+        b.charging = r[7] == 1;
+        return true;
+
+    }
+
     if (r.size() < 14 || r[0] != kReplyId || r[1] != kBatteryCmd0 || r[2] != kBatteryCmd1 || r[3] != 0x09) return false;
     BYTE x = 0;
     for (int i = 3; i <= 12; i++) x ^= r[i];
@@ -61,7 +77,7 @@ bool DecodeBattery(const std::vector<BYTE>& r, Battery& b) {
     return true;
 }
 
-Battery QueryBattery(HidDev& d) {
+Battery QueryBattery(HidDev& d, bool pro) {
     std::vector<BYTE> req(62, 0);
     req[0] = kRequestId;
     req[1] = kBatteryCmd0;
@@ -72,11 +88,11 @@ Battery QueryBattery(HidDev& d) {
     Battery b;
     ULONGLONG deadline = GetTickCount64() + kTotalTimeoutMs;
     for (int attempt = 0; attempt < kAttempts && GetTickCount64() < deadline; attempt++) {
-        if (d.SetOutputAndRead(req, r, 20) > 0 && DecodeBattery(r, b)) return b;
+        if (d.SetOutputAndRead(req, r, 20) > 0 && DecodeBattery(r, b, pro)) return b;
         ULONGLONG attemptEnd = (std::min)(deadline, GetTickCount64() + kAttemptMs);
         do {
             Sleep(15);
-            if (d.GetInputReport(kReplyId, r) && DecodeBattery(r, b)) return b;
+            if (d.GetInputReport(kReplyId, r) && DecodeBattery(r, b, pro)) return b;
         } while (GetTickCount64() < attemptEnd);
     }
     return Battery{};
@@ -89,7 +105,7 @@ void PollAlienware(PollContext& ctx) {
         for (const HidColl* c : ctx.Find(kVendor, dongle.pid, IsVendorCollection)) {
             HidDev d;
             if (!d.Open(*c)) continue;
-            Battery b = QueryBattery(d);
+            Battery b = QueryBattery(d, dongle.pid == 0xA529);
             if (b.percent < 0) {
                 // Headset off, out of range, or every query dropped: leave it out (the tray keeps the last
                 // level for graceSec, then removes it) and keep the generic fallbacks off this dongle.
