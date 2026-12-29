@@ -46,6 +46,7 @@ const Model kModels[] = {
     { 0x193C, L"ROG Falchion", KB, 0, 1, nullptr, 11, 1 },
     { 0x1B04, L"ROG Falchion RX", KB, 0, -1, nullptr, 11, 1 },
     { 0x1B06, L"ROG Falchion RX Low Profile", KB, 2, 2, L"col02", 11, 1 },
+    { 0x1CEA, L"ROG Strix Morph 96", KB, 2, 2, L"col02", 6, 1 },
     { 0x1AB0, L"ROG Strix Scope II 96", KB, 2, 2, L"col02", 6, 1 },
     { 0x1AAE, L"ROG Strix Scope II 96", KB, 0, 1, nullptr, 6, 1 },
     { 0x1B7A, L"ROG Strix Scope II 96 RX", KB, 2, 2, L"col02", 6, 1 },
