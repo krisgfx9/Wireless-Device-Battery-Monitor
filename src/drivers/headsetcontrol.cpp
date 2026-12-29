@@ -1,14 +1,17 @@
 // Optional bridge to HeadsetControl (github.com/Sapd/HeadsetControl), which supports many more
 // headsets than the built-in drivers. If headsetcontrol.exe sits next to BatteryHub.exe or is
-// on PATH, it is run with `-o json` and any headset not already handled here is added.
+// on PATH, it is asked for the battery of each connected headset it supports that no built-in driver reads
+// (headsetcontrol_query.h explains why only those). Devices in IgnoreDevices are never asked about.
 // The battery poll only reads (-b). Settings (headsetcontrol.h) are only sent on the user's menu click.
 #include "drivers.h"
 #include "headsetcontrol.h"
+#include "headsetcontrol_query.h"
 #include "../headset_settings.h"
 
 #include <cstdlib>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 
 namespace {
@@ -172,7 +175,21 @@ std::string Run(std::wstring cmd, int timeoutMs, int* exitCode = nullptr) {
 }
 
 // One headset as last reported by HeadsetControl.
-struct HscDevice { USHORT vid, pid; DeviceStatus status; unsigned caps = 0; std::vector<std::wstring> eqPresets; };
+struct HscDevice { USHORT vid, pid; DeviceStatus status; bool hasBattery = false; unsigned caps = 0; std::vector<std::wstring> eqPresets; };
+
+HscDevice MakeDevice(USHORT vid, USHORT pid, const std::string& name, const std::string& batteryStatus, int level) {
+    HscDevice h{ vid, pid };
+    h.hasBattery = !batteryStatus.empty();
+    DeviceStatus& s = h.status;
+    s.key = L"hsc:" + Hex4(vid) + L":" + Hex4(pid);
+    s.name = name.empty() ? L"Headset" : Widen(name);
+    s.kind = DeviceKind::Headset;
+    s.via = L"HeadsetControl";
+    s.charging = batteryStatus == "BATTERY_CHARGING";
+    s.connected = batteryStatus == "BATTERY_AVAILABLE" || batteryStatus == "BATTERY_CHARGING";
+    if (s.connected && level >= 0) s.percent = Clamp100(level);
+    return h;
+}
 
 std::vector<HscDevice> Parse(const std::string& text) {
     std::vector<HscDevice> out;
@@ -187,22 +204,14 @@ std::vector<HscDevice> Parse(const std::string& text) {
         const Json* vidJ = d.get("id_vendor");
         const Json* pidJ = d.get("id_product");
         const Json* bat = d.get("battery");
-        if (!vidJ || !pidJ || !bat || bat->type != Json::Obj) continue;
-        HscDevice h;
-        h.vid = (USHORT)strtoul(vidJ->str.c_str(), nullptr, 16);
-        h.pid = (USHORT)strtoul(pidJ->str.c_str(), nullptr, 16);
-        const Json* status = bat->get("status");
-        const Json* level = bat->get("level");
-        std::string st = status ? status->str : "";
-        DeviceStatus& s = h.status;
-        s.key = L"hsc:" + Hex4(h.vid) + L":" + Hex4(h.pid);
+        if (!vidJ || !pidJ) continue;
+        const bool hasBattery = bat && bat->type == Json::Obj;
+        const Json* status = hasBattery ? bat->get("status") : nullptr;
+        const Json* level = hasBattery ? bat->get("level") : nullptr;
         const Json* name = d.get("device");
-        s.name = name && !name->str.empty() ? Widen(name->str) : L"Headset";
-        s.kind = DeviceKind::Headset;
-        s.via = L"HeadsetControl";
-        s.charging = st == "BATTERY_CHARGING";
-        s.connected = st == "BATTERY_AVAILABLE" || st == "BATTERY_CHARGING";
-        if (s.connected && level && level->type == Json::Num && level->num >= 0) s.percent = Clamp100((int)level->num);
+        HscDevice h = MakeDevice((USHORT)strtoul(vidJ->str.c_str(), nullptr, 16), (USHORT)strtoul(pidJ->str.c_str(), nullptr, 16),
+                                 name ? name->str : "", status ? status->str : "",
+                                 level && level->type == Json::Num ? (int)level->num : -1);
         if (const Json* caps = d.get("capabilities"); caps && caps->type == Json::Arr)
             for (const Json& c : caps->arr) h.caps |= headset_settings::CapFromName(c.str);
         if (const Json* presets = d.get("equalizer_presets"); presets && presets->type == Json::Obj)
@@ -215,38 +224,75 @@ std::vector<HscDevice> Parse(const std::string& text) {
     return out;
 }
 
+using hsc_query::Id;
+
 // HeadsetControl can take several seconds per headset, so it runs on its own thread and the regular
-// poll uses its latest result instead of waiting for it. Only the battery is requested (-b), with
-// a short HID timeout so a sleeping headset cannot stall it.
+// poll uses its latest result instead of waiting for it. A short HID timeout keeps a sleeping headset
+// from stalling it.
 SRWLOCK g_lock = SRWLOCK_INIT;
 SRWLOCK g_runLock = SRWLOCK_INIT;  // one headsetcontrol.exe at a time: a setting never races the battery poll
-std::vector<HscDevice> g_devices;
+std::map<Id, HscDevice> g_devices;  // latest battery results
+std::map<Id, HscDevice> g_details;  // settings each headset offers, read once (only with "Headset controls" on)
+std::set<Id> g_present;             // supported headsets connected at the last poll
+std::set<Id> g_asked;               // headsets the last run asked
 ULONGLONG g_updated = 0;
 LONG g_running = 0;
+
+struct Job { std::set<Id> battery, details; std::map<Id, std::string> names; };
 
 bool TestDevice() {
     wchar_t test[8];
     return GetEnvironmentVariableW(L"WB_HSC_TEST_DEVICE", test, 8) != 0;
 }
 
-std::wstring Command() {
-    static std::wstring exe = FindExe();
-    if (exe.empty()) return L"";
-    std::wstring cmd = L"\"" + exe + L"\" -b -o json --timeout 1500";
-    if (TestDevice()) cmd += L" --test-device";  // for development
-    return cmd;
+// Same setting as the "Headset controls (HeadsetControl)" menu option (Windows only).
+bool ControlsEnabled() {
+#ifdef _WIN32
+    DWORD on = 0, size = sizeof(on);
+    RegGetValueW(HKEY_CURRENT_USER, L"Software\\WirelessBattery", L"HeadsetControls", RRF_RT_REG_DWORD, nullptr, &on, &size);
+    return on != 0;
+#else
+    return false;
+#endif
 }
 
-void Refresh() {
-    std::wstring cmd = Command();
-    std::vector<HscDevice> found;
-    if (!cmd.empty()) {
-        AcquireSRWLockExclusive(&g_runLock);
-        found = Parse(Run(cmd, 30000));
-        ReleaseSRWLockExclusive(&g_runLock);
+std::string RunHsc(const std::string& args) {
+    static const std::wstring exe = FindExe();
+    if (exe.empty()) return "";
+    std::wstring cmd = L"\"" + exe + L"\" " + Widen(args);
+    if (TestDevice()) cmd += L" --test-device";  // for development
+    AcquireSRWLockExclusive(&g_runLock);
+    std::string out = Run(cmd, 30000);
+    ReleaseSRWLockExclusive(&g_runLock);
+    return out;
+}
+
+// The headsets this headsetcontrol.exe supports (asked once, no device is opened).
+const std::map<Id, std::string>& Supported() {
+    static std::map<Id, std::string> supported;
+    if (supported.empty()) supported = hsc_query::ParseSupported(RunHsc("-u"));
+    return supported;
+}
+
+void Refresh(const Job& job) {
+    std::set<Id> ids = job.battery;
+    ids.insert(job.details.begin(), job.details.end());
+    std::map<Id, HscDevice> found, details;
+    for (const Id& id : ids) {
+        const bool full = job.details.count(id) != 0;
+        const std::string text = RunHsc(hsc_query::Arguments(id, full));
+        if (full) {
+            for (const HscDevice& h : Parse(text))
+                if (Id(h.vid, h.pid) == id) { found[id] = h; details[id] = h; }
+        } else {
+            const hsc_query::Battery b = hsc_query::ParseBattery(text);
+            found[id] = MakeDevice(id.first, id.second, job.names.at(id), b.status, b.level);
+        }
     }
     AcquireSRWLockExclusive(&g_lock);
-    g_devices = found;
+    g_devices = std::move(found);
+    for (auto& d : details) g_details[d.first] = std::move(d.second);
+    g_asked = std::move(ids);
     g_updated = GetTickCount64();
     ReleaseSRWLockExclusive(&g_lock);
 }
@@ -276,8 +322,9 @@ DWORD WINAPI ApplyThread(LPVOID p) {
 }
 #endif
 
-DWORD WINAPI RefreshThread(LPVOID) {
-    Refresh();
+DWORD WINAPI RefreshThread(LPVOID p) {
+    std::unique_ptr<Job> job((Job*)p);
+    Refresh(*job);
     InterlockedExchange(&g_running, 0);
     return 0;
 }
@@ -285,20 +332,50 @@ DWORD WINAPI RefreshThread(LPVOID) {
 }  // namespace
 
 void PollHeadsetControl(PollContext& ctx) {
-    if (Command().empty()) return;
-    ULONGLONG now = GetTickCount64();
-    if (g_updated == 0) {
-        Refresh();  // first poll: wait for it, so the first display (and --list) is complete
-    } else if (now - g_updated > 50000 && InterlockedCompareExchange(&g_running, 1, 0) == 0) {
-        HANDLE t = CreateThread(nullptr, 0, RefreshThread, nullptr, 0, nullptr);
-        if (t) CloseHandle(t);
+    static bool first = true;
+    static std::set<Id> builtIn;  // products a built-in driver has read since the app started
+    const std::map<Id, std::string>& supported = Supported();
+    if (supported.empty()) return;
+
+    std::set<Id> connected, present;
+    for (const HidColl& c : ctx.colls) connected.insert({ c.vid, c.pid });
+    if (TestDevice()) connected.insert({ 0xF00B, 0xA00C });
+    for (const Id& id : connected) {
+        if (supported.count(id)) present.insert(id);
+        if (ctx.IsClaimed(id.first, id.second)) builtIn.insert(id);
+    }
+    const std::set<Id> targets = hsc_query::Targets(present, supported, builtIn);
+
+    auto job = std::make_unique<Job>();
+    job->battery = targets;
+    job->names = supported;
+    const bool controls = ControlsEnabled();
+    AcquireSRWLockExclusive(&g_lock);
+    g_present = present;
+    if (controls)
+        for (const Id& id : present)
+            if (!g_details.count(id)) job->details.insert(id);
+    std::set<Id> wanted = job->battery;
+    wanted.insert(job->details.begin(), job->details.end());
+    const bool due = hsc_query::Due(wanted, g_asked, GetTickCount64() - g_updated);
+    ReleaseSRWLockExclusive(&g_lock);
+
+    if (due && first) {
+        Refresh(*job);  // first poll: wait for it, so the first display (and --list) is complete
+    } else if (due && InterlockedCompareExchange(&g_running, 1, 0) == 0) {
+        HANDLE t = CreateThread(nullptr, 0, RefreshThread, job.get(), 0, nullptr);
+        if (t) { job.release(); CloseHandle(t); }
         else InterlockedExchange(&g_running, 0);
     }
+    first = false;
+
     AcquireSRWLockShared(&g_lock);
-    std::vector<HscDevice> devices = g_devices;
+    const std::map<Id, HscDevice> devices = g_devices;
     ReleaseSRWLockShared(&g_lock);
-    for (const HscDevice& h : devices)
-        if (!ctx.IsClaimed(h.vid, h.pid)) ctx.Add(h.status, h.vid, h.pid);
+    for (const Id& id : targets) {
+        auto it = devices.find(id);
+        if (it != devices.end() && it->second.hasBattery) ctx.Add(it->second.status, id.first, id.second);
+    }
 }
 
 namespace hsc {
@@ -306,7 +383,9 @@ namespace hsc {
 std::vector<Info> Devices() {
     std::vector<Info> out;
     AcquireSRWLockShared(&g_lock);
-    for (const HscDevice& h : g_devices) out.push_back({ h.vid, h.pid, h.caps, h.eqPresets });
+    for (const auto& d : g_details)
+        if (d.second.hasBattery && g_present.count(d.first))
+            out.push_back({ d.second.vid, d.second.pid, d.second.caps, d.second.eqPresets });
     ReleaseSRWLockShared(&g_lock);
     return out;
 }

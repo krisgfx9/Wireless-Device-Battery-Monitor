@@ -161,7 +161,7 @@ Shortcuts are saved in `Software\WirelessBattery` (`Hotkeys`). Earlier `MicMuteH
 - **Voice prompts**: on / off (`-v`)
 - **Equalizer preset**: the headset's built-in presets (`-p`)
 
-This is the one exception to BatteryHub's read-only rule. Automatic polling stays read-only; a setting is sent only when you click it, as `headsetcontrol.exe -d VID:PID <option> <value>` with fixed values from the menu (hidden window, 15 s timeout, exit code checked), and a notification says whether it worked. Nothing is sent at startup, on a timer or after a reconnect. The capability list comes from the battery poll HeadsetControl already runs, so turning the option on sends no extra commands by itself. Most headsets don't report these values back, so the tick shows the last value chosen in BatteryHub, not a reading. With `--trace`, each command and its result are written to the trace log. A headset read by a built-in driver gets the submenu when HeadsetControl also lists exactly one headset with its vendor id.
+This is the one exception to BatteryHub's read-only rule. Automatic polling stays read-only; a setting is sent only when you click it, as `headsetcontrol.exe -d VID:PID <option> <value>` with fixed values from the menu (hidden window, 15 s timeout, exit code checked), and a notification says whether it worked. Nothing is sent at startup, on a timer or after a reconnect. With the option on, BatteryHub reads the capability list once per connected headset (`headsetcontrol -b -o json`); that query can cause a short crackle on some headsets. Most headsets don't report these values back, so the tick shows the last value chosen in BatteryHub, not a reading. With `--trace`, each command and its result are written to the trace log. A headset read by a built-in driver gets the submenu when HeadsetControl also lists exactly one headset with its vendor id.
 
 ## Supported devices
 
@@ -306,7 +306,7 @@ Redragon M602-KS battery percentage was verified on the 2.4 GHz receiver (`258A:
 | **GAMEBOOSTER** | GB-WM18W (Inferno gaming mouse, product string `G75`) on its 2.4 GHz receiver (`36A4:4001`, tested) or USB cable (`B6A4:4000`, tested including charging); `36A4:4000` and `B6A4:4001` from the vendor app untested | Read-only feature report `06` query `81` on `FF01:0001`, from the vendor app; reply byte 10 holds the level (bit 7 = charging), byte 9 the receiver link state. An empty reply while the mouse sleeps keeps the last level |
 | **Bluetooth** | Anything that shows a battery in *Settings → Bluetooth & devices* (earbuds, headphones, BLE mice and keyboards). Google Fast Pair earbuds (Jabra Elite 8 Active tested; Pixel Buds and many Sony / JBL / Bose models) also get left, right and case levels | Windows device property; Fast Pair battery broadcasts (BLE service data `FE2C`), matched to the paired device by Bluetooth address |
 | **Generic HID** | Devices reporting the standard HID *Battery Strength* usage | HID usage page 0x06 / 0x85 |
-| **HeadsetControl** | [Every headset it supports](https://github.com/Sapd/HeadsetControl#supported-headsets) (Audeze, Jabra, Sony INZONE, newer Logitech and more) | Bundled; runs `headsetcontrol -o json` |
+| **HeadsetControl** | [Every headset it supports](https://github.com/Sapd/HeadsetControl#supported-headsets) (Audeze, Jabra, Sony INZONE, newer Logitech and more) | Bundled; runs `headsetcontrol -b -d VID:PID`, only for headsets no built-in driver reads |
 | **MAONO PD200W** | 2.4 GHz receiver (352F:040E) | Battery percentage; hardware-tested |
 
 **Added from device requests:**

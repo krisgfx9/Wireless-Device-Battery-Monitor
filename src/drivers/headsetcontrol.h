@@ -1,6 +1,6 @@
 #pragma once
-// Opt-in headset settings through the bundled headsetcontrol.exe (see headset_settings.h). The capability list
-// comes from the battery poll HeadsetControl already runs (`-b -o json`), so looking it up sends nothing new.
+// Opt-in headset settings through the bundled headsetcontrol.exe (see headset_settings.h). With the option on, the
+// capability list is read once per headset (`-b -o json`), because that query can be heard on some headsets.
 #include "../platform_compat.h"  // <windows.h> on Windows, the typedefs on Linux
 
 #include <string>
@@ -14,7 +14,7 @@ struct Info {
     std::vector<std::wstring> eqPresets;   // preset names in HeadsetControl's order (index = -p value)
 };
 
-// Headsets in HeadsetControl's latest battery poll (no command is run here).
+// Connected headsets whose settings list has been read (no command is run here).
 std::vector<Info> Devices();
 
 #ifdef _WIN32  // applying a setting posts to a window: the Windows app only
