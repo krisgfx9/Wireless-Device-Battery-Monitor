@@ -156,6 +156,7 @@ bool g_emptyToTray = false;    // that swap is in effect right now
 bool g_showDisconnectedDevices = false;  // opt-in, explicit driver-reported offline devices only
 bool g_dimSleeping = true;  // dim a sleeping device's last known value (menu option, on by default)
 bool g_recordHistory = true;  // save readings for "Battery history..." (menu option, on by default)
+bool g_clickHistory = true;   // a left click on a device opens its battery history; off: the click does nothing (option)
 int g_chargeLimit = 0;        // "Notify when charged to" 80/85/90%, 0 = off (the default)
 int g_defaultThreshold = alerts::kDefaultThreshold;  // "Default battery alert", kDisabled = off
 bool g_chargedAlert = true;   // "fully charged" notification (PR #3946, menu option)
@@ -3260,6 +3261,7 @@ settings_window::Content AlertsPage() {
                { T(L"Charging"), { Noted(PickRow(L"", std::move(limits)), T(L"Notify when charged to (saves the battery)")),
                                    FlagRow(T(L"Notify when fully charged"), g_chargedAlert, L"ChargedAlert") }, L"" } };
     c.right = { { T(L"History"), { FlagRow(T(L"Record battery history"), g_recordHistory, L"RecordBatteryHistory", [] { UpdateWidget(); }),
+                                    FlagRow(T(L"Open battery history when you click a device"), g_clickHistory, L"ClickOpensHistory"),
                                     ButtonRow(T(L"Recorded readings"), { { T(L"Clear all battery history"), [] { ClearAllHistory(); }, !battery_history::GetStore().samples.empty(), kwin::Look::Danger } }) }, L"" },
                 { T(L"In tooltips"), { SwitchRow(T(L"Show time to empty in the menu and tooltips"), g_trackEmpty, [] { SetTrackEmpty(!g_trackEmpty); }, g_recordHistory),  // needs the recorded history
                                        SwitchRow(T(L"Time since charge"), g_trackSince, [] { SetTrackSince(!g_trackSince); }),
@@ -4033,24 +4035,24 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 case NIN_BALLOONUSERCLICK:
                     if (HIWORD(lp) == ALERT_ICON_ID && g_updateNotice) { g_updateNotice = false; updates::Activate(h); }
                     break;
-                case NIN_SELECT: {  // left click: that device's history (HIWORD(lp) = low 16 bits of its uid)
+                case NIN_SELECT: {  // left click: that device's history, if that is on (HIWORD(lp) = low 16 bits of its uid)
                     std::vector<std::wstring> hits;
                     for (const auto& [key, e] : g_entries)
                         if (e.added && LOWORD(e.uid) == HIWORD(lp)) hits.push_back(key);
-                    if (hits.size() == 1) OpenHistory(hits[0]);
-                    else ShowMenu();
+                    if (hits.size() != 1) ShowMenu();
+                    else if (g_clickHistory) OpenHistory(hits[0]);
                     break;
                 }
             }
             return 0;
-        case WM_WIDGET_CLICK: {  // left click on a device: its history; on the microphone item: mute or unmute
+        case WM_WIDGET_CLICK: {  // left click on a device: its history, if that is on; on the microphone item: mute or unmute
             if (wp == kMicClickId) {
                 audio_mute::Toggle(audio_mute::Flow::Capture);
                 RefreshMic();
                 return 0;
             }
-            if (wp && wp <= g_stripKeys.size()) OpenHistory(g_stripKeys[wp - 1]);
-            else ShowMenu();
+            if (!wp || wp > g_stripKeys.size()) ShowMenu();
+            else if (g_clickHistory) OpenHistory(g_stripKeys[wp - 1]);
             return 0;
         }
         case WM_WIDGET_HOVER: {
@@ -4491,6 +4493,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdLine, int) {
     g_showDisconnectedDevices = LoadShowDisconnectedDevices();
     g_dimSleeping = LoadDimSleeping();
     g_recordHistory = LoadRecordHistory();
+    g_clickHistory = LoadBoolSetting(L"ClickOpensHistory", true);
     g_chargeLimit = LoadChargeLimit();
     g_defaultThreshold = LoadDefaultThreshold();
     g_shortRuntimeAlert = LoadBoolSetting(L"ShortRuntimeAlert", true);

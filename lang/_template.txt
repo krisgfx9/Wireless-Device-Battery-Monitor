@@ -98,6 +98,7 @@ No previous reading =
 Power status unknown =
 Show time to empty in the menu and tooltips =
 Record battery history =
+Open battery history when you click a device =
 Time since charge = 
 Awake time (rough) = 
 Show estimated time instead of % (when available) =
