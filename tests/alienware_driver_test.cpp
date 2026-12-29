@@ -238,13 +238,13 @@ int main() {
     {
         auto ctx = Context();
         for (auto& c : ctx.colls) c.pid = 0xA529;
-        replies = { kBusy, Battery(73, 1) };
+    replies = { kBusy, Report({ 0x07, 0xC0, 0x0A, 0x0A, 0x00, 0x00, 0x21, 0x00, 0x00, 0xFC, 0x0D, 0x21, 0x00, 0x02, 0xF9 }) };
         PollAlienware(ctx);
         CHECK(ctx.out.size() == 1 && ctx.IsClaimed(0x413C, 0xA529) && !ctx.IsClaimed(0x413C, 0xA515));
         CHECK(lastSend == Report({ 0x06, 0xC0, 0x0A }));
         if (ctx.out.size() == 1) {
             const auto& s = ctx.out[0];
-            CHECK(s.percent == 73 && s.charging && s.kind == DeviceKind::Headset);
+            CHECK(s.percent == 33 && !s.charging && s.kind == DeviceKind::Headset);
             CHECK(s.key == L"alienware:A529" && s.name == L"Alienware Pro Wireless Headset");
         }
         ctx = Context();
@@ -283,6 +283,33 @@ int main() {
         openOk = false;
         PollAlienware(ctx);
         CHECK(ctx.out.empty() && sends == 0 && ctx.claimed.empty());
+    }
+
+    current = "Pro charging and checksum (captured prefix)";
+    {
+        auto ctx = Context();
+        for (auto& c : ctx.colls) c.pid = 0xA529;
+        auto r = Report({ 0x07, 0xC0, 0x0A, 0x0A, 0x00, 0x00, 0x21, 0x01, 0x00, 0xFC, 0x0D, 0x21, 0x00, 0x02, 0xF8 });
+        replies = { r };
+        PollAlienware(ctx);
+        CHECK(ctx.out.size() == 1);
+        if (ctx.out.size() == 1) CHECK(ctx.out[0].percent == 33 && ctx.out[0].charging);
+        ctx = Context();
+        for (auto& c : ctx.colls) c.pid = 0xA529;
+        r[14] ^= 1;
+        replies = { r };
+        repeatReply = true;
+        PollAlienware(ctx);
+        CHECK(ctx.out.empty());
+    }
+    current = "Pro no-answer header is rejected";
+    {
+        auto ctx = Context();
+        for (auto& c : ctx.colls) c.pid = 0xA529;
+        replies = { Report({ 0x07, 0x00, 0x80, 0x0A, 0, 0, 0x21, 1, 0, 0xFC, 0x0D, 0x21, 0, 2, 0xF8 }) };
+        repeatReply = true;
+        PollAlienware(ctx);
+        CHECK(ctx.out.empty());
     }
 
     if (failures) { std::printf("Alienware: %d failed checks\n", failures); return 1; }
