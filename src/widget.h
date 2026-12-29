@@ -24,6 +24,7 @@ struct WidgetItem {
     bool glow = false;      // soft glow around the icon in its colour (the device's choice)
     std::wstring iconFile;  // the device's own icon (image file) instead of the glyph; empty = the glyph
     std::vector<std::wstring> hiddenOn;  // ids of monitors (MonitorIdAt) whose taskbar leaves this device out
+    std::wstring verticalLabel;  // short model on its own row in a column
     std::wstring label;      // tiny caption on the icon; set only when two devices of one kind are shown
     Accent accent  = Accent::None;  // brand color for the icon, its glow and the level bar
     // Shown in the card that opens when the mouse rests on this device in the strip.

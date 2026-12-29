@@ -268,6 +268,15 @@ gear::Cfg Tile(const WidgetItem& it, const Look& look, bool vertical, float barH
     return c;
 }
 
+constexpr float kCaptionHeight = 11;
+
+void Caption(Canvas& cv, const WidgetItem& it, const Spot& s, float y, Col color) {
+    if (it.verticalLabel.empty()) return;
+    float size = 9;
+    while (size > 6 && cv.Width(it.verticalLabel, size, 600) > s.w - 2) size -= 0.5f;
+    cv.Text(it.verticalLabel, s.x, y, s.w, kCaptionHeight, size, 600, color, kui::Center);
+}
+
 std::unique_ptr<Canvas> PixelStrip(const std::vector<const WidgetItem*>& shown, int barW, int barH, bool vertical, const Look& look, std::vector<Spot>& spots) {
     const Tok& t = kui::Tokens(look.style, true);
     float k = look.scale;
@@ -283,6 +292,7 @@ std::unique_ptr<Canvas> PixelStrip(const std::vector<const WidgetItem*>& shown, 
         cfg.push_back(Tile(*it, look, vertical, across));
         Spot s;
         s.w = cfg.back().w * scale, s.h = cfg.back().h * scale;
+        if (vertical && !it->verticalLabel.empty()) s.h += kCaptionHeight;
         s.x = vertical ? (across - s.w) / 2 : along, s.y = vertical ? along : (across - s.h) / 2;
         along += (vertical ? s.h : s.w) + gap;
         spots.push_back(s);
@@ -298,6 +308,10 @@ std::unique_ptr<Canvas> PixelStrip(const std::vector<const WidgetItem*>& shown, 
         if (look.hover >= 0) s.hot = i < shown.size() && (int)i == look.hover;
         spots[i].y += top;
         gear::Draw(*cv, spots[i].x, spots[i].y, scale, cfg[i], s);
+        if (vertical) {
+            const Tok& ink = kui::Tokens(kui::kClassic, look.dark || look.plate);
+            Caption(*cv, *list[i], spots[i], spots[i].y + spots[i].h - kCaptionHeight, list[i]->dim ? ink.off : ink.fg);
+        }
     }
     if (look.ghost) cv->Dash(0.5f, vertical ? 0.5f : 2.5f, cv->w / k - 1, vertical ? along - 1 : across - 5, 8, 2, 6, 4, t.skyF);
     return cv;
@@ -326,7 +340,11 @@ std::unique_ptr<Canvas> ClassicStrip(const std::vector<const WidgetItem*>& shown
     if (vertical) {  // a block for each device: glyph, value, short bar
         const float w = std::min(36.0f, across - 4), x = (across - w) / 2;
         float y = 2;
-        for (size_t i = 0; i < list.size(); ++i) spots.push_back({ x, y, w, 38 }), y += 38;
+        for (const auto* it : list) {
+            const float height = 38 + (it->verticalLabel.empty() ? 0 : kCaptionHeight);
+            spots.push_back({ x, y, w, height });
+            y += height;
+        }
         const float len = y + 2;
         auto cv = std::make_unique<Canvas>(barW, (int)std::ceil(len * k), k);
         cv->Clear(look.clear);
@@ -334,18 +352,20 @@ std::unique_ptr<Canvas> ClassicStrip(const std::vector<const WidgetItem*>& shown
         for (size_t i = 0; i < list.size(); ++i) {
             const WidgetItem& it = *list[i];
             const float cy = spots[i].y, cx = across / 2;
-            if ((int)i == look.hover && !shown.empty()) cv->Box(x + 1, cy + 1, w - 2, 36, 6, kui::Fade(t.fg, 0.08f));
+            if ((int)i == look.hover && !shown.empty()) cv->Box(x + 1, cy + 1, w - 2, spots[i].h - 2, 6, kui::Fade(t.fg, 0.08f));
             const Col fg = it.dim ? t.off : Low(it) ? t.bad : t.fg;
+            const float valueY = cy + (it.verticalLabel.empty() ? 0 : kCaptionHeight);
+            Caption(*cv, it, spots[i], cy + 19, fg);
             if (look.barOnly && Percent(it) && !Mic(it)) {
-                Glyph(*cv, it, cx - 9, cy + 5, 18, fg, look, t);
-                Bar(*cv, it, cx - 11, cy + 28, 22, look, t);
+                Glyph(*cv, it, cx - 9, cy + (it.verticalLabel.empty() ? 5 : 1), 18, fg, look, t);
+                Bar(*cv, it, cx - 11, valueY + 28, 22, look, t);
                 continue;
             }
             Glyph(*cv, it, cx - 8.5f, cy + 2, 17, fg, look, t);
             float size = 12;
             while (size > 6.5f && cv->Width(Value(it), size, 700, kui::Display) > w - 3) size -= 0.5f;
-            cv->Text(Value(it), x, cy + 19, w, 13, size, 700, fg, kui::Center, kui::Display);
-            if (look.levelBar && !Mic(it)) Bar(*cv, it, cx - 11, cy + 33, 22, look, t);
+            cv->Text(Value(it), x, valueY + 19, w, 13, size, 700, fg, kui::Center, kui::Display);
+            if (look.levelBar && !Mic(it)) Bar(*cv, it, cx - 11, valueY + 33, 22, look, t);
         }
         return cv;
     }

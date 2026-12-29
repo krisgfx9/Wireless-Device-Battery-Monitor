@@ -1575,6 +1575,7 @@ void UpdateWidget() {
         it.label = labels[labelIndex++];
         it.accent = AccentFor(e->st);
         it.name = DisplayName(*e);
+        it.verticalLabel = it.label.empty() && it.kind == DeviceKind::Mouse ? MouseModel(it.name) : it.label;
         if (Usable(*e, view) && !e->st.OnExternalPower() && !e->st.PowerPending() && !batteryOnly) {
             it.hoursLeft = battery_history::HoursRemaining(e->st.key);
             it.hoursLeftText = battery_history::RemainingText(e->st.key);
@@ -2981,8 +2982,9 @@ std::vector<Group> DeviceGroups(const std::wstring& key) {
         const auto shown = OrderedEntries(true);
         const auto pos = std::find(shown.begin(), shown.end(), &e);
         const bool left = pos != shown.end() && pos != shown.begin(), right = pos != shown.end() && pos + 1 != shown.end();
-        g.rows.push_back(ButtonRow(T(L"Order"), { { g_wantWidget ? T(L"Move left") : T(L"Move up"), [key] { MoveEntry(key, -1); }, left },
-                                                  { g_wantWidget ? T(L"Move right") : T(L"Move down"), [key] { MoveEntry(key, +1); }, right } }));
+        const bool horizontal = g_wantWidget && !widget::Vertical();
+        g.rows.push_back(ButtonRow(T(L"Order"), { { horizontal ? T(L"Move left") : T(L"Move up"), [key] { MoveEntry(key, -1); }, left },
+                                                  { horizontal ? T(L"Move right") : T(L"Move down"), [key] { MoveEntry(key, +1); }, right } }));
         out.push_back(std::move(g));
     }
     {

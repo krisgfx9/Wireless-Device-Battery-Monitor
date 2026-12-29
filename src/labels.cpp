@@ -62,6 +62,11 @@ bool IsNumber(const std::wstring& s) {
 
 }  // namespace
 
+std::wstring MouseModel(const std::wstring& name) {
+    const auto words = Words(name);
+    return words.empty() || Skipped(words.front()) ? L"" : Clip(words.front(), 6);
+}
+
 std::vector<std::wstring> ShortLabels(const std::vector<LabelInput>& items, size_t maxChars) {
     std::vector<std::wstring> out(items.size());
     std::set<int> kinds;

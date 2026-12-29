@@ -42,6 +42,12 @@ int main() {
            { { K::Mouse, L"Wireless Mouse" }, { K::Mouse, L"Gaming Mouse" } }, { L"Wir", L"Gam" });
     Expect("maker is skipped case-insensitively", { { K::Mouse, L"LOGITECH Pebble" }, { K::Mouse, L"logitech Lift" } }, { L"Peb", L"Lif" });
     Expect("nothing to caption", {}, {});
+    if (MouseModel(L"Logitech G304 LIGHTSPEED Wireless Gaming Mouse") != L"G304" ||
+        MouseModel(L"Logitech G703") != L"G703" || MouseModel(L"Razer DeathAdder") != L"DeathA" ||
+        !MouseModel(L"Wireless Mouse").empty() || !MouseModel(L"").empty()) {
+        printf("FAIL vertical mouse model\n");
+        failures++;
+    }
     if (!failures) printf("labels_test: all passed\n");
     return failures ? 1 : 0;
 }
