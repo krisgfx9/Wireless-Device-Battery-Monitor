@@ -1417,7 +1417,9 @@ void UpdateLinuxWidgetWindow(GtkApplication* app,
         std::wstring disp = aliases::DisplayName(aliasesMap, d.key, d.name);
         labelIn.push_back({ d.kind, disp });
         if (!tip.empty()) tip += "\n";
-        tip += WideToUtf8(disp) + ": " + (d.percent >= 0 ? (std::to_string(d.percent) + "%") : "?");
+        tip += WideToUtf8(disp) + ": ";
+        if (d.percent >= 0 && !d.levelText.empty()) tip += WideToUtf8(T(d.levelText));
+        else tip += d.percent >= 0 ? std::to_string(d.percent) + "%" : "?";
         if (d.connected && !d.asleep && d.percent >= 0) {
             if (d.FullyCharged()) tip += ", " + WideToUtf8(T(L"fully charged"));
             else if (d.charging) tip += ", " + WideToUtf8(T(L"charging"));

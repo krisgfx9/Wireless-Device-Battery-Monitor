@@ -1,5 +1,6 @@
 // Exercise the real driver with a simulated transport; no hardware commands are sent.
 #include "../src/drivers/drivers.h"
+#include "../src/linux/arctis_7p_estimate.h"
 
 #include <cassert>
 #include <cstdio>
@@ -30,6 +31,80 @@ PollContext Context(USHORT pid = 0x225D) {
     PollContext ctx;
     ctx.colls = { c };
     return ctx;
+}
+
+void TestArctis7P() {
+    reportId = 0x00;
+    auto reading = [](BYTE level, BYTE power = 3, BYTE link = 3, USHORT pid = 0x2212) {
+        auto ctx = Context(pid);
+        ctx.colls[0].iface = 3;
+        reply.assign(64, 0);
+        reply[0] = 0xB0;
+        reply[1] = link;
+        reply[2] = level;
+        reply[3] = power;
+        PollSteelSeries(ctx);
+        assert(ctx.out.size() == 1 && ctx.IsClaimed(0x1038, pid));
+        return ctx.out.front();
+    };
+    const auto active = reading(3);  // 1038:2212 receiver, B0 03 03 03
+    const auto charging = reading(3, 1), plugged = reading(3, 2), offline = reading(3, 3, 1);
+    assert(active.connected && active.chargeKnown && !active.charging && active.percent == 75);
+    assert(charging.charging && !charging.chargeKnown && !plugged.chargeKnown);
+    const auto paired = reading(3, 3, 2);
+    assert(!offline.connected && !paired.connected && paired.percent == -1);
+    assert(!reading(3, 0xFF).chargeKnown && reading(5).percent == -1);
+    auto event = Context(0x2212);
+    event.colls[0].iface = 3;
+    reply[0] = 0xB7;  // unsolicited notification, not the requested status
+    PollSteelSeries(event);
+    assert(event.out.empty());
+
+    arctis_7p::DischargeEstimate estimate;
+    int64_t now = 1000;
+    auto expect = [&](const DeviceStatus& raw, int polls, const wchar_t* text) {
+        for (int i = 0; i < polls; ++i) {
+            std::vector<DeviceStatus> devices{raw};
+            now += 60;
+            estimate.Apply(devices, now, 60);
+            assert(devices[0].percent == raw.percent);  // history and alerts use hardware levels
+            if (i == polls - 1) assert(devices[0].levelText == text);
+        }
+    };
+    auto other = reading(3, 3, 3, 0x220E);
+    other.chargeKnown = true;
+    expect(other, 1, L"");  // other Arctis 7+ models
+    expect(reading(0), 1, L"");
+    expect(active, 1, L"~75%");
+    expect(active, 17, L"~75%");
+    expect(active, 1, L"~74%");
+    for (const auto& paused : {charging, plugged, offline}) {
+        expect(paused, 1, L"");
+        expect(active, 18, L"~75%");  // only 17 minutes since reconnect
+    }
+    std::vector<DeviceStatus> missing;
+    now += 60;
+    estimate.Apply(missing, now, 60);
+    expect(active, 18, L"~75%");
+    now += 61;  // next poll is 121 seconds after the last one
+    expect(active, 1, L"~75%");
+    expect(active, 450, L"~51%");  // stay within the reported 25-point band
+
+    // A rise reanchors. Two adjacent drops five hours apart teach a 12-minute point.
+    const auto half = reading(2), low = reading(1);
+    expect(reading(4), 1, L"~100%");
+    expect(active, 300, L"~59%");
+    expect(half, 1, L"~50%");
+    expect(half, 11, L"~50%");
+    expect(half, 1, L"~49%");
+    expect(half, 137, L"~38%");
+    expect(low, 1, L"~25%");  // latest full step took 150 minutes
+    expect(low, 6, L"~24%");
+    expect(low, 144, L"~1%");
+    expect(charging, 1, L"");
+    expect(reading(4), 300, L"~84%");  // prior rate forgotten
+    expect(active, 60, L"~72%");  // first, potentially partial interval cannot teach
+    expect(half, 13, L"~50%");  // one-hour step also rejected
 }
 }  // namespace
 
@@ -158,5 +233,7 @@ int main() {
         assert(!off.connected && off.percent == -1);
     }
     assert(nova5(0x2269, 0x03, 50, 0).name == L"SteelSeries Arctis Nova 3P Wireless");
-    puts("SteelSeries driver tests passed (Nova 5 / 5X, Nova Pro PIDs, collections, battery, charging, offline, failures, filtering)");
+    TestArctis7P();
+    puts("SteelSeries driver tests passed (Arctis 7P+ estimates, Nova 5 / 5X, Nova Pro PIDs, collections, "
+         "battery, charging, offline, failures, filtering)");
 }

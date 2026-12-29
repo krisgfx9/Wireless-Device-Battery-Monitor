@@ -576,6 +576,13 @@ BlueZ and standard HID battery reports for everything else. The tray menu has th
 viewer, renaming, per-device alerts, the check interval, brand colors and the language choice.
 All Linux-only files are in `linux/` and `src/linux/`, and `build-linux.sh` builds it (Windows keeps using `build.bat`).
 
+The **Arctis 7P+** receiver (`1038:2212`) reports battery levels in 25-point steps. While the headset
+is on battery, the tray and widget show an estimate such as **~72%**. It starts at the first reading
+and drops one point every 18 minutes, based on [SteelSeries' 30-hour rating](https://steelseries.com/gaming-headsets/arctis-7?color=white&model=Plus&primaryPlatform=ps5).
+After two consecutive drops, the app can use the time between them to adjust the pace. Each new
+level resets the estimate to the receiver's reading. Charging, losing the connection or restarting
+the app resets the timing. Alerts, history, time to empty and `--list` keep using the reported levels.
+
 | | Fedora | Ubuntu / Debian |
 |---|---|---|
 | Compiler & make | `sudo dnf install gcc-c++ make` | `sudo apt install g++ make` |

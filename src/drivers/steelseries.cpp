@@ -96,6 +96,15 @@ bool NovaFamily(HidDev& d, USHORT pid, DeviceStatus& s) {
         s.connected = r[1] != 0x01;
         s.percent = MapTo100(r[2], 0, 4);
         s.charging = r[3] == 0x01;
+        if (pid == 0x2212) {
+            // 7P+ link 02 is paired but offline. Power 02 is plugged in without charging.
+            // github.com/elegos/Linux-Arctis-Manager/blob/develop/daemon/device-configs/arctis_7p_plus.yaml
+            if (r[0] != 0xB0) return false;
+            s.connected = r[1] == 0x03;
+            if (r[2] > 4) s.percent = -1;
+            s.charging = s.connected && r[3] == 0x01;
+            s.chargeKnown = s.connected && s.percent >= 0 && r[3] == 0x03;
+        }
     } else if (In(pid, { 0x2269, 0x226D, 0x2232, 0x2253, 0x2255, 0x2264 })) {  // Nova 3P Wireless, Nova 5 / 5X
         // 2255 and 2264: later Nova 5X revisions, same reply per github.com/elegos/Linux-Arctis-Manager and
         // github.com/loteran/Arctis-Sound-Manager. 2264 is the id users reported (#2678); reading untested.

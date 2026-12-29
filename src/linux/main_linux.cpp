@@ -12,6 +12,7 @@
 #include "../i18n.h"
 #include "../json_output.h"
 #include "../labels.h"
+#include "arctis_7p_estimate.h"
 #include "ui_linux.h"
 
 #include <gtk/gtk.h>
@@ -344,7 +345,8 @@ void ApplyAutostart(bool on) {
 
 // ---- icon rendering (Cairo -> SNI pixmap) ------------------------------------------------------
 
-GVariant* RenderPixmap(int pct, bool charging, bool dim, bool low, Accent accent = Accent::None) {
+GVariant* RenderPixmap(int pct, bool charging, bool dim, bool low, Accent accent = Accent::None,
+                       const std::string& estimate = {}) {
     const int S = kIconSize;
     cairo_surface_t* surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, S, S);
     cairo_t* cr = cairo_create(surface);
@@ -358,6 +360,7 @@ GVariant* RenderPixmap(int pct, bool charging, bool dim, bool low, Accent accent
     double brandB = bc.b / 255.0;
 
     std::string text = pct < 0 ? "?" : std::string(pct >= 100 ? "99" : std::to_string(pct));
+    if (!estimate.empty()) text = estimate;
     double r = low && !charging ? 0.95 : (charging ? 0.25 : 0.94);
     double gr = low && !charging ? 0.25 : (charging ? 0.72 : 0.96);
     double b = low && !charging ? 0.28 : (charging ? 1.00 : 0.98);
@@ -372,7 +375,7 @@ GVariant* RenderPixmap(int pct, bool charging, bool dim, bool low, Accent accent
         cairo_pattern_destroy(glow);
     }
 
-    double fontSize = text.size() >= 3 ? 28 : (text.size() == 2 ? 38 : 46);
+    double fontSize = text.size() >= 4 ? 20 : (text.size() == 3 ? 26 : (text.size() == 2 ? 38 : 46));
     cairo_select_font_face(cr, "Sans", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
     cairo_set_font_size(cr, fontSize);
     cairo_text_extents_t ext{};
@@ -756,6 +759,7 @@ void RebuildMenu() {
 
 void RecomputePresentation() {
     int pct = -1;
+    std::string estimate;
     bool charging = false, dim = false, low = false, any = false;
     Accent accent = Accent::None;
     std::string tip = "BatteryHub";
@@ -771,6 +775,10 @@ void RecomputePresentation() {
         int lowCutoff = effThr > 0 ? effThr : kLowBattery;
         if (s->percent >= 0) {
             pct = s->percent;
+            // The tray combines devices. Keep the label paired with the selected reading.
+            estimate.clear();
+            if (!s->levelText.empty() && s->levelText.front() == L'~' && s->levelText.back() == L'%')
+                estimate = WideToUtf8(s->levelText.substr(0, s->levelText.size() - 1));
             accent = brands::AccentFor(*s);
         } else {
             dim = true;
@@ -788,7 +796,7 @@ void RecomputePresentation() {
         tip = "BatteryHub\n" + WideToUtf8(i18n::Tr(L"No devices with battery info found"));
     }
     if (g.pixmap) g_variant_unref(g.pixmap);
-    g.pixmap = RenderPixmap(pct, charging, dim, low, accent);
+    g.pixmap = RenderPixmap(pct, charging, dim, low, accent, estimate);
     g.tooltip = tip;
     RebuildMenu();
     EmitSignal("NewIcon");
@@ -1311,8 +1319,10 @@ void OnActivate(GApplication*) {
 // ---- worker ------------------------------------------------------------------------------------
 
 void Worker() {
+    arctis_7p::DischargeEstimate arctis;
     while (!g.stop) {
         std::vector<DeviceStatus> result = g.demo ? DemoDevices() : PollAllDevices();
+        if (!g.demo) arctis.Apply(result, g_get_real_time() / G_USEC_PER_SEC, g.pollSeconds.load());
         // Keep the device visible with its level unknown while the driver waits for confirmation.
         unsigned waitMs = g.pollSeconds.load() * 1000U;
         for (const auto& s : result)

@@ -168,6 +168,7 @@ endif
 	$(CXX) $(CXXFLAGS) tests/json_output_test.cpp -o build/linux/json_output_test && ./build/linux/json_output_test
 	$(CXX) $(CXXFLAGS) tests/history_model_test.cpp -o build/linux/history_model_test && ./build/linux/history_model_test
 	$(CXX) $(CXXFLAGS) tests/runtime_estimate_test.cpp -o build/linux/runtime_estimate_test && ./build/linux/runtime_estimate_test
+	$(CXX) $(CXXFLAGS) tests/steelseries_driver_test.cpp src/drivers/steelseries.cpp -o build/linux/steelseries_driver_test && ./build/linux/steelseries_driver_test
 	$(CXX) $(CXXFLAGS) tests/alert_rules_test.cpp -o build/linux/alert_rules_test && ./build/linux/alert_rules_test
 	$(CXX) $(CXXFLAGS) tests/device_aliases_test.cpp -o build/linux/device_aliases_test && ./build/linux/device_aliases_test
 	$(CXX) $(CXXFLAGS) tests/aula_mouse_driver_test.cpp src/drivers/aula_mouse.cpp -o build/linux/aula_mouse_driver_test && ./build/linux/aula_mouse_driver_test
