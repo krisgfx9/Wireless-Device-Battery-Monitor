@@ -86,6 +86,7 @@ Move to tray when no devices = In den Benachrichtigungsbereich verschieben, wenn
 Show disconnected devices = Getrennte Geräte anzeigen
 Dim sleeping devices = Schlafende Geräte ausgrauen
 Record battery history = Batterieverlauf aufzeichnen
+Open battery history when you click a device = Batterieverlauf beim Klick auf ein Gerät öffnen
 Battery tracking = Batterieüberwachung
 Time since charge = Zeit seit letzter Aufladung
 Awake time (rough) = Laufzeit (ca.)
