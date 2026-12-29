@@ -146,6 +146,28 @@ int InterfaceOf(const fs::path& sysPath) {
     catch (...) { return -1; }
 }
 
+// The 8BitDo Ultimate 2 can stall its vendor endpoint until unplugged if xpad isn't polling.
+// Keep the same USB device's xpad input open without reading events or grabbing the device.
+// See github.com/MiguelSanzBr/8bitdo-ultimate2-linux/blob/main/docs/PROTOCOL.md.
+int OpenXpadFor(const fs::path& hidraw) {
+    std::error_code ec;
+    auto hid = fs::canonical("/sys/class/hidraw" / hidraw.filename() / "device", ec);
+    if (ec) return -1;
+    auto usb = hid.parent_path().parent_path();
+    fs::directory_iterator it("/sys/class/input", ec), end;
+    for (; !ec && it != end; it.increment(ec)) {
+        auto name = it->path().filename().string();
+        if (name.rfind("js", 0) != 0 && name.rfind("event", 0) != 0) continue;
+        std::error_code err;
+        auto iface = fs::canonical(it->path() / "device/device", err);
+        if (err || iface.parent_path() != usb) continue;
+        if (fs::canonical(iface / "driver", err).filename() != "xpad" || err) continue;
+        int fd = ::open(("/dev/input/" + name).c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+        if (fd >= 0) return fd;
+    }
+    return -1;
+}
+
 }  // namespace
 
 std::vector<HidColl> EnumHid() {
@@ -222,6 +244,11 @@ bool HidDev::Open(const HidColl& c) {
     c_ = c;
     std::string path = WideToUtf8(c.path);
     fd_ = ::open(path.c_str(), O_RDWR | O_CLOEXEC);
+    if (ok() && c.vid == 0x2DC8 && c.pid == 0x310B && c.usage() == 1 &&
+        (c.page() == 0xFF7A || c.page() == 0xFFA0)) {
+        xpadFd_ = OpenXpadFor(path);
+        if (xpadFd_ < 0) Close();
+    }
     return ok();
 }
 
@@ -241,6 +268,8 @@ bool HidDev::OpenFeatureOnly(const HidColl& c) {
 void HidDev::Close() {
     if (fd_ >= 0) ::close(fd_);
     fd_ = -1;
+    if (xpadFd_ >= 0) ::close(xpadFd_);
+    xpadFd_ = -1;
 }
 
 bool HidDev::Write(const std::vector<BYTE>& data, int timeoutMs) {

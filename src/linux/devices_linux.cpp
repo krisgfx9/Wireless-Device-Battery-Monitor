@@ -206,11 +206,15 @@ std::vector<DeviceStatus> PollAllDevices() {
     PollPlantronics(ctx);
     PollCorsair(ctx);
     PollCoolerMaster(ctx);
-    PollFinalmouse(ctx);     // UltralightX / Starlight X dongles
-    PollLamzu(ctx);          // LAMZU wireless mice
-    PollAula(ctx);           // AULA / MCHOSE wireless keyboards
-    PollNinjutso(ctx);       // Sora V2 / Ten on their 1K receivers
-    PollRapoo(ctx);          // Rapoo VT gaming mice (passive status reports)
+    PollPlayStation(ctx);
+    PollSwitchPro(ctx);
+    PollSteamController(ctx);
+    PollGameSir(ctx);
+    PollFlydigi(ctx);
+    PollGameSirCyclone(ctx);
+    PollGameSirSapjoy(ctx);
+    Poll8BitDo(ctx);
+    PollBeitong(ctx);
     PollSonyPulse3d(ctx);    // Sony Pulse 3D / Gold / Platinum wireless headsets
     return DedupeByKey(std::move(ctx.out));
 }

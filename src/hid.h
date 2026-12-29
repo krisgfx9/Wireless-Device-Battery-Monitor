@@ -158,6 +158,7 @@ private:
     bool overlapped_ = false;
 #else
     int fd_ = -1;  // /dev/hidrawN
+    int xpadFd_ = -1;  // keeps xpad polling during an Ultimate 2 status request
 #endif
     HidColl c_;
 };
