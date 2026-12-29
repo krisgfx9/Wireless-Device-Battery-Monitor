@@ -7,6 +7,7 @@
 //   charging 1 = on the cable; percent 0 means the mouse is not linked to the dongle.
 // Model ids from lamzu.net/Config/env-models.json. Several newer models share one dongle id, so those
 // dongles get a generic name.
+// Attack Shark R6 shares this protocol (github.com/jluiscg/attack-shark-r6-webhid, src/protocol/constants.ts).
 #include "drivers.h"
 #include "family_readers.h"
 
@@ -15,6 +16,7 @@ namespace {
 const wchar_t* ModelName(USHORT vid, USHORT pid) {
     struct M { USHORT vid; USHORT pids[3]; const wchar_t* name; };
     static const M kModels[] = {
+        { 0x373E, { 0x0021, 0x0022, 0 }, L"Attack Shark R6" },
         { 0x373E, { 0x001C, 0x001D, 0x001E }, L"LAMZU Maya X" },
         { 0x373E, { 0x0016, 0, 0 }, L"LAMZU Maya X V2" },
         { 0x37B0, { 0x001F, 0, 0 }, L"LAMZU Maya X V2" },
@@ -44,7 +46,7 @@ const wchar_t* ModelName(USHORT vid, USHORT pid) {
 
 // Wired product ids: the mouse itself on the USB cable.
 bool IsCable(USHORT vid, USHORT pid) {
-    if (vid == 0x373E) return pid == 0x001C;
+    if (vid == 0x373E) return pid == 0x001C || pid == 0x0021;
     switch (pid) {
         case 0x0005: case 0x0007: case 0x0009: case 0x0011: case 0x0017: case 0x001C: case 0x001F: case 0x0021:
         case 0x0025: case 0x0028: case 0x002C: case 0x0030: case 0x0034: case 0x0038: case 0x003A: case 0x003C:
@@ -86,7 +88,9 @@ void PollLamzu(PollContext& ctx) {
                 bool charging;
                 if (!DriverCoreRead(d, pct, charging)) continue;
                 DeviceStatus s;
-                s.key = L"lamzu:" + Hex4(vid) + L":" + Hex4(pid);
+                // Keep the R6 receiver's history while charging. Products lists the cable first.
+                USHORT keyPid = (vid == 0x373E && pid == 0x0021) ? 0x0022 : pid;
+                s.key = L"lamzu:" + Hex4(vid) + L":" + Hex4(keyPid);
                 const wchar_t* name = ModelName(vid, pid);
                 s.name = name ? name : L"LAMZU wireless mouse";
                 s.kind = DeviceKind::Mouse;
