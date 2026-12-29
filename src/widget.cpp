@@ -282,6 +282,9 @@ static_assert(RecoverHorizontalWidgetX(-50, 120, 100, 0, -1, 2) == 0);        //
 // Explorer gives the window its full height back on its own layout passes, so Reposition() re-applies
 // this; 0 restores it. Only a window we shortened ourselves is ever restored.
 bool g_reserved;
+ULONGLONG g_columnAttempt = 0;
+constexpr UINT_PTR kRestoreColumnTimer = 4;
+bool g_compacting = false;
 // The freed strip shows the bare taskbar window, which is not the colour the taskbar's content is drawn
 // in (acrylic, or whatever a taskbar theme sets), so the column would sit on a visible band. While the
 // bottom place is used, the column is filled with the colour found just above it instead.
@@ -307,6 +310,10 @@ bool SampleBarColor(const RECT& bar, int screenTop, COLORREF& out) {
 }
 
 void ReserveBottom(int reserve) {
+    if (!reserve && g_compacting) {
+        KillTimer(g_wnd, kRestoreColumnTimer);
+        g_compacting = false;
+    }
     HWND bridge = g_taskbar && IsWindow(g_taskbar) ? FindWindowExW(g_taskbar, nullptr, kBridgeClass, nullptr) : nullptr;
     if (!bridge || (!reserve && !g_reserved)) { g_reserved = false; return; }
     RECT client{}, br{};
@@ -495,6 +502,7 @@ bool IsXamlTaskbar(HWND bar) {
 // take above the notification area. The task list is centred and grows towards the tray, and being XAML
 // it cannot be shortened like Windows 10's ReBarWindow32, so the column has to step out of its way.
 struct Column {
+    ULONGLONG measuredAt = 0;
     HWND bar = nullptr;
     bool measured = false;  // UI Automation answered for this taskbar
     bool any = false;       // at least one button found
@@ -509,6 +517,7 @@ bool IsVerticalBar(HWND bar) {
 
 Column MeasureColumn(IUIAutomation* uia, HWND bar) {
     Column c;
+    c.measuredAt = GetTickCount64();
     c.bar = bar;
     RECT br{}, tr{};
     HWND tray = FindWindowExW(bar, nullptr, L"TrayNotifyWnd", nullptr);
@@ -1734,7 +1743,10 @@ LRESULT CALLBACK WidgetProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         case WM_TIMER:
-            if (wp == kCardTimer) {
+            if (wp == kRestoreColumnTimer && g_compacting) {
+                ReserveBottom(0);
+                g_columnAttempt = GetTickCount64();
+            } else if (wp == kCardTimer) {
                 KillTimer(h, kCardTimer);
                 if (g_hoverItem != -1) ShowCard(h, g_hoverItem);
             } else if (wp == kMotionTimer) {
@@ -1947,6 +1959,7 @@ void Destroy() {
     }
     g_rebar = nullptr;
     ReserveBottom(0);  // give the taskbar its full height back
+    g_columnAttempt = 0;
     g_fill = false;
     for (auto& m : g_mirrors) DestroyMirror(m);
     g_mirrors.clear();
@@ -2113,6 +2126,8 @@ void SetMakeRoom(bool on) {
 }
 
 void SetVerticalPlace(VerticalPlace place) {
+    if (place != g_place && (g_compacting || (place == VerticalPlace::Auto && g_reserved))) ReserveBottom(0);
+    if (place != g_place) g_columnAttempt = 0;
     g_place = place;
     if (g_wnd) Reposition();
 }
@@ -2383,8 +2398,46 @@ bool Reposition() {
         AcquireSRWLockShared(&g_wbLock);
         Column col = g_column;
         ReleaseSRWLockShared(&g_wbLock);
-        bool bottom = g_place == widget::VerticalPlace::Bottom && !g_rebar && g_size.cy > 0 &&
-                      g_size.cy < client.bottom / 2;
+        using strip_place::ColumnSpot;
+        bool bottom = g_place == widget::VerticalPlace::Bottom;
+        if (g_compacting) return true;
+        if (g_place == widget::VerticalPlace::Auto && !g_rebar) {
+            // Shortening the XAML host can shrink app buttons and move tray icons
+            // into the old app range. Don't let that reflow undo its own reservation.
+            if (g_reserved && g_lastW == g_size.cy) {
+                bottom = true;
+            } else if (col.bar == g_taskbar && col.measured && col.any) {
+                POINT first{ bar.left, col.top }, last{ bar.left, col.bottom };
+                ScreenToClient(g_taskbar, &first);
+                ScreenToClient(g_taskbar, &last);
+                const auto spot = strip_place::AutoColumn(top, g_size.cy, first.y, last.y, Px(2));
+                if (spot == ColumnSpot::Top) top = 0;
+                bottom = spot == ColumnSpot::ReserveBottom;
+                if (bottom && !g_reserved && g_size.cy > 0 && g_size.cy < client.bottom / 2) {
+                    const auto now = GetTickCount64();
+                    const auto action = strip_place::ColumnReflow(now, g_columnAttempt, col.measuredAt);
+                    if (action == strip_place::Reflow::Try) {
+                        // Allow a layout pass before restoring the host. Back-to-back
+                        // resizes can be coalesced by Explorer, leaving the buttons large.
+                        g_columnAttempt = now;
+                        // Include the configured offset and any intervening strips.
+                        // Leave at least half the host intact even for extreme offsets.
+                        const int occupied = static_cast<int>(tr.top - bar.top) - top;
+                        ReserveBottom(std::clamp(occupied, static_cast<int>(g_size.cy),
+                                                 static_cast<int>(client.bottom / 2)));
+                        g_compacting = g_reserved && SetTimer(g_wnd, kRestoreColumnTimer, 50, nullptr);
+                        if (!g_compacting) ReserveBottom(0);
+                    }
+                    if (action != strip_place::Reflow::Fallback) {
+                        if (Shown(g_wnd)) ShowWindow(g_wnd, SW_HIDE);
+                        return true;
+                    }
+                }
+            } else {
+                bottom = g_reserved;  // transient UIA failure during relayout
+            }
+        }
+        bottom = bottom && !g_rebar && g_size.cy > 0 && g_size.cy < client.bottom / 2;
         bool wasReserved = g_reserved;  // the content has had a pass to move up
         ReserveBottom(bottom ? g_size.cy : 0);
         COLORREF fill = 0;
@@ -2401,12 +2454,6 @@ bool Reposition() {
             top = client.bottom - g_size.cy;
         } else if (g_place == widget::VerticalPlace::Top) {
             top = 0;
-        } else if (g_place == widget::VerticalPlace::Auto && !g_rebar && col.bar == g_taskbar && col.measured &&
-                   col.any) {
-            POINT first{ bar.left, col.top }, last{ bar.left, col.bottom };
-            ScreenToClient(g_taskbar, &first);
-            ScreenToClient(g_taskbar, &last);
-            if (last.y > top && first.y < top + g_size.cy && g_size.cy + Px(2) <= first.y) top = 0;
         }
         int left = (int)std::max<LONG>(0, (client.right - g_size.cx) / 2);
         // Windows 10: shorten the task-button area when it would reach behind the column.
