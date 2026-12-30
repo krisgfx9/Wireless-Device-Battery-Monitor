@@ -136,14 +136,16 @@ bool Bridge(HidDev& d, const std::vector<BYTE>& msg) {
 
 struct Session {
     HidDev& d;
-    BYTE seq = 1;
     ~Session() { Bridge(d, G435Acb::Leave()); }  // always leave the bootloader: the audio is stopped until then
 
     // Sends a PA command and polls GET_FEATURE 6 for up to 1.5 s until `parse` finds its reply (>= 0).
     template <class Parse>
     int Query(BYTE cat, BYTE len, std::initializer_list<BYTE> payload, Parse parse) {
+        // Numbered across sessions: a reply left over from the last read must not match this one.
+        static BYTE nextSeq = 1;
+        const BYTE seq = nextSeq;
+        nextSeq = G435Acb::NextSeq(seq);
         auto pa = G435Acb::Pa(cat, seq, len, payload);
-        seq = G435Acb::NextSeq(seq);
         if (!Bridge(d, G435Acb::Send(pa))) return -1;
         ULONGLONG end = GetTickCount64() + 1500;
         std::vector<BYTE> r;
@@ -153,14 +155,18 @@ struct Session {
                 Sleep(30);
                 continue;
             }
-            int v = parse(r);
+            int v = parse(r, seq);
             if (v >= 0) return v;
+            Sleep(30);
         }
         return -1;
     }
     int Battery() {
         return Query(G435Acb::kCatOta, 1, { 0x00, 0x31 },
-                     [](const std::vector<BYTE>& r) { return G435Acb::ParseBatteryRaw(r.data(), r.size()); });
+                     [](const std::vector<BYTE>& r, BYTE seq) {
+                         return G435Acb::IsReplyTo(r.data(), r.size(), G435Acb::kCatOta, seq)
+                                    ? G435Acb::ParseBatteryRaw(r.data(), r.size()) : -1;
+                     });
     }
 };
 
@@ -174,7 +180,7 @@ Result ReadMillivolts(HidDev& d, int& mv) {
     std::vector<BYTE> r;
     for (int i = 0; i < 16 && d.GetFeature(G435Acb::kReportId, r) && !G435Acb::IsEmpty(r.data(), r.size()); i++) {}
 
-    int connected = s.Query(G435Acb::kCatWireless, 1, { G435Acb::kGetConnect }, [](const std::vector<BYTE>& r) {
+    int connected = s.Query(G435Acb::kCatWireless, 1, { G435Acb::kGetConnect }, [](const std::vector<BYTE>& r, BYTE) {
         return G435Acb::ParseRemoteValue(r.data(), r.size(), G435Acb::kGetConnect);
     });
     if (connected == 0) return Result::Off;
@@ -182,7 +188,9 @@ Result ReadMillivolts(HidDev& d, int& mv) {
     mv = s.Battery();
     if (G435Acb::IsBatteryMv(mv)) return Result::Ok;
     // Remote mode 0: the dongle answered for itself. Route the command to the headset and ask once more.
-    s.Query(G435Acb::kCatWireless, 2, { G435Acb::kSetMode, 0x01 }, [](const std::vector<BYTE>&) { return 0; });  // status only
+    s.Query(G435Acb::kCatWireless, 2, { G435Acb::kSetMode, 0x01 }, [](const std::vector<BYTE>& r, BYTE seq) {  // wait until the dongle has taken it
+        return G435Acb::IsReplyTo(r.data(), r.size(), G435Acb::kCatWireless, seq) ? 0 : -1;
+    });
     mv = s.Battery();
     return G435Acb::IsBatteryMv(mv) ? Result::Ok : Result::Failed;
 }

@@ -119,12 +119,60 @@ void TestToggle() {
 
 }  // namespace
 
+// A dongle as seen on real hardware (2026-12-30): the feature report keeps the previous reply until the new one
+// is ready, one read later; until SET_MODE has been processed the dongle answers GET_BATTERY itself (300).
+namespace {
+struct FakeDongle {
+    bool on = false;
+    bool remote = false;
+    std::vector<BYTE> feature, pending;
+    int lag = 0;
+
+    static std::vector<BYTE> BatteryReply(BYTE seq, int mv) {
+        return { 6, 0x50, 0x49, 1, 0xc0, 0, 0, 6, 0, 7, 0, 6, (BYTE)(0x80 | seq), 0, (BYTE)(mv & 0xFF), (BYTE)(mv >> 8) };
+    }
+    void Command(const std::vector<BYTE>& m) {
+        if (m[1] != 0x04) return;
+        const BYTE cat = m[7], seq = m[8], cmd = m[10];
+        std::vector<BYTE> ack = { 6, 0x50, 0x49, 1, 0xc0, 0, 0, 6, 0, 3, 0, cat, (BYTE)(0x80 | seq), 0 };
+        if (cat == G435Acb::kCatOta) pending = BatteryReply(seq, remote ? 3843 : 300);
+        else if (cmd == G435Acb::kGetConnect) pending = { 6, 0x50, 0x49, 0x0e, 0xc4, 0, 0, 0, 0, 2, 0, 0xe3, 1 };
+        else pending = ack;
+        lag = 1;
+    }
+    bool Read(std::vector<BYTE>& out) {
+        if (!pending.empty() && lag-- == 0) {
+            feature = pending;
+            if (feature.size() == 14 && feature[11] == G435Acb::kCatWireless) remote = true;
+            pending.clear();
+        }
+        out = feature;
+        out.resize(64, 0);
+        return true;
+    }
+} fake;
+}  // namespace
+
 bool HidDev::Open(const HidColl&) { ++hidOpens; return false; }
 void HidDev::Close() {}
-void HidDev::Flush() { assert(false); }
-bool HidDev::Write(const std::vector<BYTE>&, int) { assert(false); return false; }
-int HidDev::Read(std::vector<BYTE>&, int) { assert(false); return -1; }
-bool HidDev::GetFeature(BYTE, std::vector<BYTE>&) { assert(false); return false; }
+void HidDev::Flush() { assert(fake.on); }
+bool HidDev::Write(const std::vector<BYTE>& m, int) { assert(fake.on); fake.Command(m); return true; }
+int HidDev::Read(std::vector<BYTE>& buf, int) { assert(fake.on); buf = { 6, 0x5a }; return 2; }
+bool HidDev::GetFeature(BYTE, std::vector<BYTE>& out) { assert(fake.on); return fake.Read(out); }
+
+// A freshly plugged dongle whose feature report still holds the last session's meaningless battery reply.
+static void TestStaleReplies() {
+    fake = FakeDongle{};
+    fake.on = true;
+    fake.feature = FakeDongle::BatteryReply(2, 300);
+    for (int read = 0; read < 2; read++) {
+        HidDev d;
+        int mv = -1;
+        assert(ReadMillivolts(d, mv) == Result::Ok);
+        assert(mv == 3843);
+    }
+    fake.on = false;
+}
 
 static std::vector<std::uint8_t> Hex(const std::string& s) {
     std::vector<std::uint8_t> v;
@@ -137,6 +185,7 @@ int main() {
 
     TestUnknownBattery();
     TestToggle();
+    TestStaleReplies();
 
     // Requests as sent in the trace of deddroid's issue #3 (enter, connect status, battery, leave).
     assert(Enter() == Hex("060103"));
