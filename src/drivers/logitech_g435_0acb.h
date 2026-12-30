@@ -57,6 +57,15 @@ inline int ParseRemoteValue(const std::uint8_t* data, std::size_t size, std::uin
     return -1;
 }
 
+// The dongle's answer to a command: <len lo> 00 <category> <seq|80> 00. The feature report keeps the previous
+// reply until the new one is ready, so only the sequence number tells them apart.
+inline bool IsReplyTo(const std::uint8_t* data, std::size_t size, std::uint8_t category, std::uint8_t seq) {
+    for (std::size_t i = 0; i + 5 <= size; i++)
+        if (data[i + 1] == 0x00 && data[i + 2] == category && data[i + 3] == (0x80 | seq) && data[i + 4] == 0x00)
+            return true;
+    return false;
+}
+
 // GET_BATTERY reply, whatever value it carries: 07 00 06 <seq|80> 00 <mV lo> <mV hi>. Returns -1 when absent.
 inline int ParseBatteryRaw(const std::uint8_t* data, std::size_t size) {
     for (std::size_t i = 0; i + 7 <= size; i++)
