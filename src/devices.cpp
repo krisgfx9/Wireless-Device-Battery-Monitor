@@ -10,33 +10,9 @@
 #include "drivers/drivers.h"
 #include "report.h"
 #include "hid.h"
+#include "f87_passive.h"
 
-namespace {
-
-// HKCU\Software\WirelessBattery\IgnoreDevices (REG_SZ): "VID:PID" pairs in hex, separated by spaces,
-// commas or semicolons (e.g. "28BD:0947, 046D:C547"). No driver ever opens those devices (issue #232).
-std::vector<std::pair<USHORT, USHORT>> IgnoredDevices() {
-    std::vector<std::pair<USHORT, USHORT>> out;
-    wchar_t buf[1024];
-    DWORD size = sizeof(buf);
-    if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\WirelessBattery", L"IgnoreDevices", RRF_RT_REG_SZ, nullptr, buf, &size) !=
-        ERROR_SUCCESS)
-        return out;
-    for (const wchar_t* p = buf; *p;) {
-        unsigned vid = 0, pid = 0;
-        int used = 0;
-        if (swscanf(p, L" %x:%x%n", &vid, &pid, &used) == 2 && used > 0) {
-            out.push_back({ (USHORT)vid, (USHORT)pid });
-            p += used;
-        } else {
-            p++;
-        }
-        while (*p == L',' || *p == L';' || *p == L' ') p++;
-    }
-    return out;
-}
-
-}  // namespace
+#include "ignored_devices.h"
 
 DevicePollSnapshot PollDevicesSnapshot() {
     DevicePollSnapshot snapshot;
@@ -53,6 +29,12 @@ DevicePollSnapshot PollDevicesSnapshot() {
                             return std::find(ignored.begin(), ignored.end(), std::make_pair(c.vid, c.pid)) != ignored.end();
                         }),
                         ctx.colls.end());
+    ctx.Claim(f87::Vid, f87::Pid);
+    if (!snapshot.ignoredProducts.count({f87::Vid, f87::Pid})) {
+        f87::PollAwakeBattery();  // only while the keyboard has shown key activity in the last two minutes
+        for (const auto& s : f87::cache.Take(snapshot.presentTransports))
+            ctx.Add(s, f87::Vid, f87::Pid);
+    }
     PollSinowealthReceiver(ctx);
     PollGlorious(ctx);
     PollGloriousModelI2(ctx);  // Model I 2 Wireless: passive frames on 093A:821D, no query

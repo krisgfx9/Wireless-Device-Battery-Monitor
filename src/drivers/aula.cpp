@@ -581,6 +581,9 @@ void PollAula(PollContext& ctx) {
     static ReceiverState states[std::size(kReceivers)];
     for (size_t i = 0; i < std::size(kReceivers); i++) {
         USHORT vid = kReceivers[i].vid, pid = kReceivers[i].pid;
+#ifdef _WIN32
+        if (vid == 0x3554 && pid == 0xFA09) continue;  // exclusively passive in this Windows build
+#endif
         ReceiverState& st = states[i];
         if (ctx.Find(vid, pid, [](const HidColl&) { return true; }).empty()) st = ReceiverState();  // unplugged
         if (!st.answered && ctx.SeenBefore(L"aula:" + Hex4(vid) + L":" + Hex4(pid))) st.answered = true;

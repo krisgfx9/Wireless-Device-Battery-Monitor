@@ -27,6 +27,7 @@
 #include "device_aliases.h"
 #include "drivers/hidpp_events.h"
 #include "hid_listener.h"
+#include "f87_passive.h"
 #include "alert_rules.h"
 #include "voltage_charge.h"
 #include "devices.h"
@@ -116,7 +117,7 @@ constexpr UINT MIXER_ICON_ID = 4;  // tray icon with the master volume; click: t
 
 enum MenuId : UINT { ID_REFRESH = 100, ID_EXIT, ID_DASHBOARD, ID_SETTINGS, ID_UPDATE, ID_DEVICE_HELP, ID_SUPPORT, ID_DEVICE_FIRST = 1000 };
 bool g_displayFusionBars = false;  // "Also on DisplayFusion taskbars" (off by default)
-enum DeviceCmd : UINT { DEV_TOGGLE, DEV_MONITOR, DEV_HISTORY, DEV_DASHBOARD, DEV_SETTINGS, DEV_STRIDE = 8 };
+enum DeviceCmd : UINT { DEV_TOGGLE, DEV_MONITOR, DEV_HISTORY, DEV_DASHBOARD, DEV_SETTINGS, DEV_READ_F87, DEV_STRIDE = 8 };
 // A headset's "Headset settings": ID_HSC_FIRST + device index * kSlotCount + headset_settings slot (first 64 devices).
 constexpr UINT ID_HSC_FIRST = 0xE000, HSC_MAX_DEVICES = 64;
 constexpr UINT ID_NOW_PLAYING_FIRST = 0xD000;  // Now Playing's position menu (now_playing::kMenuIds ids)
@@ -1297,7 +1298,7 @@ void SetMicInStrip(bool on) {
 
 // "Switch output/input device": makes the next connected device of the shortcut's list the default.
 void SwitchDevice(const hotkeys::Binding& b) {
-    bool input = b.action == hotkeys::Action::SwitchInput;
+bool input = b.action == hotkeys::Action::SwitchInput;
     std::vector<std::wstring> list, available;
     for (auto& d : b.cycle) list.push_back(d.id);
     for (auto& d : audio_mute::ListDevices())
@@ -1312,6 +1313,21 @@ void SwitchDevice(const hotkeys::Binding& b) {
                   TF(L"{device} is now the default.", { { L"device", name } }) + L"\n" +
                       TF(L"Press {keys} to switch again.", { { L"keys", hotkeys::ComboText(b.combo) } }),
                   input ? "mic" : "speaker", Tone::Full);
+}
+
+// Manual F87 read: shared by the device submenu item and its keyboard shortcut. Sends the
+// read-only 0x4A query only at this moment; no timer or poll calls it.
+void ReadF87BatteryNow() {
+    int pct = -1;
+    bool charging = false;
+    if (f87::QueryBatteryNow(pct, charging)) {
+        RefreshF87StatusSnapshot();
+        SetEvent(g_refreshEvt);
+        ShowAppNotice(L"AULA F87PRO 电量", std::to_wstring(pct) + L"% · " + (charging ? L"充电中" : L"电池供电"),
+                      "keyboard", charging ? Tone::Charging : Tone::Full);
+    } else {
+        ShowAppNotice(L"AULA F87PRO 电量", L"未收到回复：键盘可能在休眠或未连接。", "keyboard");
+    }
 }
 
 void OnHotkey(int id) {
@@ -1349,6 +1365,9 @@ void OnHotkey(int id) {
             break;
         case hotkeys::Action::AppVolumes:
             volume_popup::ToggleMixer(g_inst);
+            break;
+        case hotkeys::Action::ReadF87:
+            ReadF87BatteryNow();
             break;
     }
 }
@@ -3523,6 +3542,11 @@ void ShowMenu() {
         deco(base + DEV_HISTORY, "refresh");
         AppendMenuW(sub, MF_STRING, base + DEV_DASHBOARD, T(L"View in dashboard..."));
         deco(base + DEV_DASHBOARD, "chart");
+        if (k.rfind(L"aula:f87-passive:", 0) == 0) {  // manual read: only this click sends the 0x4A query
+            AppendMenuW(sub, MF_STRING, base + DEV_READ_F87, L"立即读取 F87 电量（手动查询）");
+            icons.SetLast(sub, 0xE72C);
+            deco(base + DEV_READ_F87, "refresh");
+        }
         hscFor.push_back(keys.size() < HSC_MAX_DEVICES ? HeadsetControlFor(*e, hscDevices) : nullptr);
         if (hscFor.back()) deco((UINT_PTR)AppendHeadsetSettings(sub, k, *hscFor.back(), ID_HSC_FIRST + (UINT)keys.size() * headset_settings::kSlotCount), "headset");
         AppendMenuW(sub, MF_SEPARATOR, 0, nullptr);
@@ -3615,6 +3639,7 @@ void ShowMenu() {
             case DEV_HISTORY: OpenHistory(key); break;
             case DEV_DASHBOARD: OpenDashboard(key); break;
             case DEV_SETTINGS: settings_window::Show(settings_window::kDevices, key); break;
+            case DEV_READ_F87: ReadF87BatteryNow(); break;
         }
     }
     settings_window::Refresh();
@@ -4133,9 +4158,12 @@ LRESULT CALLBACK WndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_INPUT: {
             RAWINPUT ri;
             UINT size = sizeof(ri);
-            if (GetRawInputData((HRAWINPUT)lp, RID_INPUT, &ri, &size, sizeof(RAWINPUTHEADER)) != (UINT)-1 &&
-                ri.header.dwType == RIM_TYPEMOUSE && (ri.data.mouse.usButtonFlags & RI_MOUSE_WHEEL) && CursorOnMixerIcon())
-                MixerWheel((short)ri.data.mouse.usButtonData);
+            if (GetRawInputData((HRAWINPUT)lp, RID_INPUT, &ri, &size, sizeof(RAWINPUTHEADER)) != (UINT)-1) {
+                if (ri.header.dwType == RIM_TYPEMOUSE && (ri.data.mouse.usButtonFlags & RI_MOUSE_WHEEL) && CursorOnMixerIcon())
+                    MixerWheel((short)ri.data.mouse.usButtonData);
+                else if (ri.header.dwType == RIM_TYPEKEYBOARD)
+                    f87::NoteKeyActivityFromRawInput(ri.header.hDevice);
+            }
             return DefWindowProcW(h, msg, wp, lp);
         }
         case WM_HOTKEY:
@@ -4449,7 +4477,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdLine, int) {
     HANDLE mutex = CreateMutexW(nullptr, TRUE, L"Local\\WirelessBatteryTray");
     if (GetLastError() == ERROR_ALREADY_EXISTS) return 0;
     updates::Initialize();
-    if (!g_demo && !packaged::IsPackaged()) startup::Repair(ExePath());
+    // Local build: do not take over a startup registration for another copy.
 
     g_lightTaskbar = ReadLightTaskbar();
     ApplyMenuTheme(g_lightTaskbar);
@@ -4463,6 +4491,13 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdLine, int) {
     // A hidden top-level window (not message-only) so it receives the TaskbarCreated broadcast.
     g_hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, wc.lpszClassName, kAppName, WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, inst, nullptr);
     if (!g_hwnd) return 1;
+
+    // Raw keyboard input (silently, also in the background) only to notice that the F87 receiver
+    // was used: a key press there means the keyboard is awake, so the poll may query it.
+    {
+        RAWINPUTDEVICE kb{ 0x01, 0x06, RIDEV_INPUTSINK, g_hwnd };
+        RegisterRawInputDevices(&kb, 1, sizeof(kb));
+    }
 
     DEV_BROADCAST_DEVICEINTERFACE_W filter{ sizeof(filter) };
     filter.dbcc_devicetype = DBT_DEVTYP_DEVICEINTERFACE;
@@ -4585,6 +4620,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdLine, int) {
             [](const std::wstring& line) { TraceText(line); });
         g_idle = idle.get();
         g_sources.push_back(std::move(idle));
+        g_sources.push_back(std::make_unique<HidEventListener>(HidEventListener::Mode::PassiveF87));
         for (auto& src : g_sources) src->Start(g_refreshSink);
     }
     UpdateEventSources();  // the HID event listener, unless idle-aware polling is on
