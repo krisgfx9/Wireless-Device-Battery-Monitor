@@ -1,6 +1,7 @@
 // Portable regression tests for the FreeBuds 6 read-only SPP parser.
 #include "../src/drivers/huawei_freebuds_protocol.h"
 #include "../src/drivers/bt_session_gate.h"
+#include "../src/battery_state.h"
 #include <cstdio>
 #include <cstdint>
 #include <vector>
@@ -24,6 +25,40 @@ static std::vector<std::uint8_t> Frame(std::uint8_t command, int left, int right
     return p;
 }
 int main() {
+    auto checkPair = [](Battery reading, int expected, bool charging, bool initialCharging = false) {
+        int percent = 90;  // Windows Bluetooth fallback
+        bool onCharge = initialCharging;
+        reading.UpdatePair(percent, onCharge);
+        CHECK(percent == expected && onCharge == charging);
+    };
+    checkPair({{88, 88, 60}}, 88, false);
+    checkPair({{87, 92, 12}, {false, true, true}}, 87, false);
+    checkPair({{92, 87, 12}, {false, true, true}}, 87, false);
+    checkPair({{87, -1, 60}}, 87, false);
+    checkPair({{-1, 83, 60}, {false, true, false}}, 83, true);
+    checkPair({{77, 82, 40}, {true, true, false}}, 77, true);
+    checkPair({{-1, -1, 60}, {false, false, true}}, 90, false);
+    checkPair({}, 90, false);
+    checkPair({{87, 92, 60}, {false, false, true}}, 87, false, true);
+    checkPair({{-1, -1, 60}}, 90, true, true);
+    checkPair({{100, 95, 60}, {false, true, false}}, 95, false);
+
+    // Switch from a Windows fallback to a direct reading, then back.
+    battery_state::ChargeSmoother smoother;
+    DeviceStatus s;
+    s.name = L"HUAWEI FreeBuds 6";
+    s.percent = 90;
+    smoother.Apply(s, 1000);
+    Battery pair{{87, 92, 60}, {true, true, false}};
+    s.percentFromEarbuds = pair.UpdatePair(s.percent, s.charging);
+    smoother.Apply(s, 2000);
+    CHECK(s.percentFromEarbuds && s.percent == 87 && s.charging);
+
+    s.percent = 80;
+    s.percentFromEarbuds = Battery{}.UpdatePair(s.percent, s.charging);
+    smoother.Apply(s, 3000);
+    CHECK(!s.percentFromEarbuds && s.percent == 80 && s.charging);
+
     const std::uint8_t known[] = {'1','2','3','4','5','6','7','8','9'};
     CHECK(Crc(known,sizeof(known)) == 0x31c3);
     const auto query = Query();

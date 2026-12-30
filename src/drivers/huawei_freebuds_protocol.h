@@ -10,6 +10,21 @@ namespace huawei_freebuds {
 struct Battery {
     std::array<int, 3> level{{-1, -1, -1}};
     std::array<bool, 3> charging{{false, false, false}};
+
+    // Keep the Windows reading if only the case reported a level.
+    bool UpdatePair(int& percent, bool& onCharge) const {
+        int lowest = -1;
+        bool allCharging = true;
+        for (int i = 0; i < 2; ++i) {
+            if (level[i] < 0) continue;
+            if (lowest < 0 || level[i] < lowest) lowest = level[i];
+            allCharging = allCharging && charging[i];
+        }
+        if (lowest < 0) return false;
+        percent = lowest;
+        onCharge = allCharging;
+        return true;
+    }
 };
 inline bool Matches(std::wstring name) {
     for (auto& ch : name) ch = static_cast<wchar_t>(std::towlower(ch));

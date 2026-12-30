@@ -65,6 +65,7 @@ bool Ask(std::uint64_t addr, huawei_freebuds::Battery& out) {
 }
 void Apply(DeviceStatus& s, const huawei_freebuds::Battery& b) {
     s.kind = DeviceKind::Headset;
+    s.percentFromEarbuds = b.UpdatePair(s.percent, s.charging);
     s.batteries.clear();
     s.detail.clear();
     const wchar_t* names[] = {L"Left", L"Right", L"Case"};
