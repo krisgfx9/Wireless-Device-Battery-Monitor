@@ -69,6 +69,8 @@ struct DeviceStatus {
     std::string reportUtc;
     std::int64_t reportSeconds = 0;
 
+    bool percentFromEarbuds = false;  // derived from individual earbud readings
+
     bool FullyCharged() const {
         return full || (!chargeKnown && charging && percent >= 100);
     }

@@ -148,6 +148,11 @@ public:
     void Apply(DeviceStatus& s, std::uint64_t now) {
         if (s.rawReportPolicy || s.batteryBand != BatteryBand::Unreported || s.percent < 0 || s.name.empty() ||
             s.name.find(L"wireless device") != std::wstring::npos) return;
+        // A coarse Windows reading must not override a lower per-earbud reading.
+        if (s.percentFromEarbuds) {
+            idle_.erase(s.name);
+            return;
+        }
         if (!s.charging) { idle_[s.name] = {s.percent, now}; return; }
         auto it = idle_.find(s.name);
         if (it == idle_.end() || reading_freshness::AgeMs(it->second.tick, now) > 12ull * 60 * 60 * 1000) return;
