@@ -53,8 +53,10 @@ int main() {
     assert(!FromLine(L"garbage", r));
     assert(FromLine(L"1\t0\t7\t77", r) && r.action == Action::MicMute && r.deviceId.empty());
     auto defaults = DefaultBindings(true, false);
-    assert(defaults.size() == 2 && defaults[0].enabled && !defaults[1].enabled);
-    assert(ComboText(defaults[0].combo) == L"Ctrl+Alt+Shift+M" && ComboText(defaults[1].combo) == L"Ctrl+Alt+Shift+D");
+    assert(defaults.size() == 3 && defaults[0].enabled && !defaults[1].enabled && defaults[2].enabled);
+    assert(defaults[2].action == Action::ReadF87);
+    assert(ComboText(defaults[0].combo) == L"Ctrl+Alt+Shift+M" && ComboText(defaults[1].combo) == L"Ctrl+Alt+Shift+D" &&
+           ComboText(defaults[2].combo) == L"Ctrl+Alt+Shift+B");
 
     // Switch output device: saved device list
     Binding sw;
@@ -66,7 +68,7 @@ int main() {
     assert(ComboText(r.combo) == L"Ctrl+Alt+Shift+O" && ComboText(DefaultCombo(Action::SwitchInput)) == L"Ctrl+Alt+Shift+I");
     assert(!FromLine(L"1\t4\t7\t79\t{a}\tHeadset", r));  // a switch needs two devices
     assert(FromLine(L"1\t5\t7\t73\t{a}\tMic\t{b}\tCam", r) && r.action == Action::SwitchInput && r.cycle.size() == 2);
-    assert(!FromLine(L"1\t7\t7\t73\t{a}\tMic\t{b}\tCam", r));  // unknown action
+    assert(!FromLine(L"1\t9\t7\t73\t{a}\tMic\t{b}\tCam", r));  // unknown action
     // Open app volumes: no device
     assert(FromLine(L"1\t6\t7\t86\t\t", r) && r.action == Action::AppVolumes && r.deviceId.empty());
     assert(ComboText(DefaultCombo(Action::AppVolumes)) == L"Ctrl+Alt+Shift+V" && Lookup(DefaultCombo(Action::AppVolumes)).empty());

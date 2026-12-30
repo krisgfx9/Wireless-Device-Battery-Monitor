@@ -555,9 +555,14 @@ Outcome = 结果
 
 # Device-specific options and remaining phrases
 Read battery during audio = 播放音频时读取电量
+Read F87 battery now = 立即读取 F87 电量
 Waiting for a pause in the audio to read the battery = 等待音频暂停后读取电量
 Battery reads may briefly interrupt audio playback and the microphone. Enable reads during audio? = 读取电量可能会短暂中断音频播放和麦克风。是否启用播放期间读取电量？
 Click a device to copy its info and open the request form = 点击设备可复制其信息并打开请求表单
 Tip: drag the widget to move it to any taskbar = 提示：拖动小组件可将其移动到任意任务栏
 Where you dragged it = 拖动到的位置
 ({full}/{design} mWh) = （{full}/{design} mWh）
+Waiting for first battery reading = 等待首次电量上报
+Listening for F87PRO battery reports = 等待 F87PRO 主动上报电量
+Reading aged = 暂无新上报
+last known = 上次已知

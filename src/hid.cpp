@@ -2,6 +2,8 @@
 #ifdef _WIN32
 
 #include "hid.h"
+#include "f87_passive.h"
+#include "ignored_devices.h"
 
 #include <setupapi.h>
 #include <initguid.h>
@@ -72,6 +74,7 @@ std::map<ContainerKey, bool> BluetoothContainerConnected() {
 
 class WindowsHidInventory {
 public:
+    bool f87Only = false;
     bool Begin() {
         HidD_GetHidGuid(&guid_);
         devices_ = SetupDiGetClassDevsW(&guid_, nullptr, nullptr, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
@@ -119,12 +122,15 @@ public:
     }
 
     bool Load(HidColl& coll) {
+        // Keep every collection of the receiver out of all normal paths,
+        // including report generation, auto-detection and generic fallbacks.
+        if (f87::Receiver(coll) != f87Only || (f87Only && coll.iface != 1)) return false;
         HANDLE h = CreateFileW(coll.path.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
         DWORD err = h == INVALID_HANDLE_VALUE ? GetLastError() : 0;
         if (h == INVALID_HANDLE_VALUE && err != ERROR_SHARING_VIOLATION) return false;
         if (h != INVALID_HANDLE_VALUE) {
             HIDD_ATTRIBUTES a{ sizeof(a) };
-            if (HidD_GetAttributes(h, &a)) { coll.vid = a.VendorID; coll.pid = a.ProductID; coll.version = a.VersionNumber; }
+            if (!f87Only && HidD_GetAttributes(h, &a)) { coll.vid = a.VendorID; coll.pid = a.ProductID; coll.version = a.VersionNumber; }
             PHIDP_PREPARSED_DATA pp;
             if (HidD_GetPreparsedData(h, &pp)) { HidP_GetCaps(pp, &coll.caps); HidD_FreePreparsedData(pp); }
             CloseHandle(h);
@@ -132,7 +138,7 @@ public:
             // Preserve collections locked by a vendor app when their path identifies the product.
             if (!coll.vid || !coll.pid) return false;
         }
-        return true;
+        return f87Only ? f87::Channel(coll) : !f87::Receiver(coll);
     }
 
     void End() {
@@ -157,10 +163,19 @@ std::vector<HidColl> EnumHid() {
     return EnumHidInventory().colls;
 }
 
+std::vector<HidColl> f87::Channels() {
+    for (const auto& product : IgnoredDevices())
+        if (product.first == Vid && product.second == Pid) return {};
+    WindowsHidInventory adapter;
+    adapter.f87Only = true;
+    return hid_inventory::Scan(adapter).colls;
+}
+
 // ---- HidDev -----------------------------------------------------------------------------------
 
 bool HidDev::Open(const HidColl& c) {
     Close();
+    if (f87::Receiver(c)) return false;
     c_ = c;
     h_ = CreateFileW(c.path.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
                      FILE_FLAG_OVERLAPPED, nullptr);
@@ -170,6 +185,7 @@ bool HidDev::Open(const HidColl& c) {
 
 bool HidDev::OpenReadOnly(const HidColl& c) {
     Close();
+    if (f87::Receiver(c)) return false;
     c_ = c;
     h_ = CreateFileW(c.path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
     overlapped_ = true;
@@ -178,9 +194,19 @@ bool HidDev::OpenReadOnly(const HidColl& c) {
 
 bool HidDev::OpenFeatureOnly(const HidColl& c) {
     Close();
+    if (f87::Receiver(c)) return false;
     c_ = c;
     h_ = CreateFileW(c.path.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
     overlapped_ = false;
+    return ok();
+}
+bool HidDev::OpenF87Query(const HidColl& c) {
+    Close();
+    if (!f87::Channel(c)) return false;
+    c_ = c;
+    h_ = CreateFileW(c.path.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                     OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
+    overlapped_ = true;
     return ok();
 }
 
@@ -357,6 +383,7 @@ bool HidDev::GetFeatureByte(BYTE reportId, BYTE& value) {
 // ---- helpers ----------------------------------------------------------------------------------
 
 std::wstring HidProduct(const HidColl& c) {
+    if (f87::Receiver(c)) return f87::ModelName;
     HANDLE h = CreateFileW(c.path.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
     if (h == INVALID_HANDLE_VALUE) return L"";
     wchar_t name[128] = {};

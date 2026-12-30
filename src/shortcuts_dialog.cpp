@@ -21,7 +21,7 @@ constexpr int kRows = 4, kFoundRows = 4;  // shown at once
 enum : int { ID_ACTION = 1, ID_DEVICE, ID_KEYS, ID_ADD, ID_UPDATE, ID_REMOVE, ID_SAVE, ID_CANCEL, ID_SEARCH, ID_ROW = 1000, ID_TICK = 2000 };
 enum class Level { Neutral, Good, Warn, Bad };
 constexpr Action kActions[] = { Action::MicMute, Action::Deafen, Action::MuteDevice, Action::DefaultDevice, Action::SwitchOutput, Action::SwitchInput,
-                               Action::AppVolumes };
+                               Action::AppVolumes, Action::ReadF87 };
 
 const wchar_t* ActionText(Action a) {
     switch (a) {
@@ -31,6 +31,7 @@ const wchar_t* ActionText(Action a) {
         case Action::SwitchOutput: return T(L"Switch output device");
         case Action::SwitchInput: return T(L"Switch input device");
         case Action::AppVolumes: return T(L"Open app volumes");
+        case Action::ReadF87: return T(L"Read F87 battery now");
         default: return T(L"Make a device the default");
     }
 }
@@ -109,7 +110,7 @@ private:
             }
             return names;
         }
-        if (b.action == Action::AppVolumes) return L"";
+        if (b.action == Action::AppVolumes || b.action == Action::ReadF87) return L"";
         if (!hotkeys::NeedsDevice(b.action)) return T(L"Windows default");
         for (auto& d : devices_)
             if (d.id == b.deviceId) return DeviceLabel(d);

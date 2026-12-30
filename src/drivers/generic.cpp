@@ -6,6 +6,7 @@
 //    Earbuds that send Google Fast Pair battery broadcasts get their left / right / case split from
 //    those (fastpair.cpp); Windows itself only has one level for them.
 #include "drivers.h"
+#include "../f87_passive.h"
 #include "battery_sanity.h"
 #include "bluetooth_identity.h"
 #include "ble_adverts.h"
@@ -264,6 +265,7 @@ void PollGenericHid(PollContext& ctx) {
     for (const auto& c : ctx.colls)
         if (c.page() == 0x0D) digitizers.push_back({ c.vid, c.pid });
     for (const auto& c : ctx.colls) {
+        if (f87::Receiver(c)) continue;
         if (ctx.IsClaimed(c.vid, c.pid)) continue;
         if (c.page() == 0x84 || c.page() == 0x85) continue;  // UPS / power supplies
         if (std::find(digitizers.begin(), digitizers.end(), std::make_pair(c.vid, c.pid)) != digitizers.end()) continue;

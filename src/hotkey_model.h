@@ -135,8 +135,8 @@ inline bool ParseCombo(const std::wstring& text, Combo& out, bool partial = fals
 
 // ---- saved bindings -----------------------------------------------------------------------------
 
-enum class Action { MicMute = 0, Deafen = 1, MuteDevice = 2, DefaultDevice = 3, SwitchOutput = 4, SwitchInput = 5, AppVolumes = 6 };
-constexpr long kLastAction = 6;
+enum class Action { MicMute = 0, Deafen = 1, MuteDevice = 2, DefaultDevice = 3, SwitchOutput = 4, SwitchInput = 5, AppVolumes = 6, ReadF87 = 7 };
+constexpr long kLastAction = 7;
 
 struct DeviceRef {
     std::wstring id;    // Core Audio endpoint id
@@ -156,7 +156,7 @@ inline bool NeedsDevice(Action a) { return a == Action::MuteDevice || a == Actio
 inline bool NeedsDeviceList(Action a) { return a == Action::SwitchOutput || a == Action::SwitchInput; }
 
 inline Combo DefaultCombo(Action a) {
-    unsigned key = a == Action::Deafen ? 'D' : a == Action::SwitchOutput ? 'O' : a == Action::SwitchInput ? 'I' : a == Action::AppVolumes ? 'V' : 'M';
+    unsigned key = a == Action::Deafen ? 'D' : a == Action::SwitchOutput ? 'O' : a == Action::SwitchInput ? 'I' : a == Action::AppVolumes ? 'V' : a == Action::ReadF87 ? 'B' : 'M';
     return { kCtrl | kAlt | kShift, key };
 }
 
@@ -196,7 +196,11 @@ inline std::vector<Binding> DefaultBindings(bool micOn, bool deafenOn) {
     deafen.enabled = deafenOn;
     deafen.action = Action::Deafen;
     deafen.combo = DefaultCombo(Action::Deafen);
-    return { mic, deafen };
+    Binding read;
+    read.enabled = true;
+    read.action = Action::ReadF87;
+    read.combo = DefaultCombo(Action::ReadF87);
+    return { mic, deafen, read };
 }
 
 inline std::wstring NoTabs(std::wstring s) {

@@ -123,6 +123,7 @@ public:
     bool Open(const HidColl& c);            // read/write, overlapped
     bool OpenReadOnly(const HidColl& c);    // read only, overlapped: for push-only collections another app may hold
     bool OpenFeatureOnly(const HidColl& c);  // zero access: enough for feature reports, works on mice/keyboards
+    bool OpenF87Query(const HidColl& c);    // F87 manual query only: the one write-capable open allowed for 3554:FA09
     void Close();
 #ifdef _WIN32
     bool ok() const { return h_ != INVALID_HANDLE_VALUE; }
