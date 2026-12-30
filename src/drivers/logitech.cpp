@@ -48,12 +48,14 @@ public:
     bool hadIoFailure() const { return ioFailure_; }
     unsigned failureCount() const { return failureCount_; }
     BatteryOutcome requestOutcome() const { return requestOutcome_; }
+    bool inactiveSlot() const { return inactiveSlot_; }
 
     // Sends a request and waits for its reply. Returns 1 = reply (params in `p`), 0 = error reply
     // (code in `err`), -1 = no answer. `timedOut` distinguishes an exhausted reply wait from a failed send.
     int Request(BYTE idx, BYTE b2, BYTE b3, std::initializer_list<BYTE> params, std::vector<BYTE>& p, BYTE& err,
                 bool forceShort = false, int timeoutMs = 500, bool* timedOut = nullptr) {
         requestOutcome_ = BatteryOutcome::NoResponse;
+        inactiveSlot_ = false;
         if (timedOut) *timedOut = false;
         bool useLong = hasLong_ && !forceShort;
         if (!useLong && !hasShort_) return -1;
@@ -86,6 +88,9 @@ public:
                     }
                     if ((r[2] == 0xFF || r[2] == 0x8F) && r[3] == b2 && r[4] == b3) {
                         err = r[5];
+                        // Only HID++ 1.0 receiver replies use these codes for an unknown
+                        // or unreachable device. HID++ 2.0 (FF) has its own error table.
+                        inactiveSlot_ = r[2] == 0x8F && (err == 0x08 || err == 0x09);
                         ++failureCount_;
                         requestOutcome_ = BatteryOutcome::QueryFailed;
                         return 0;
@@ -113,6 +118,7 @@ private:
     HidDev s_, l_;
     bool hasShort_ = false, hasLong_ = false;
     bool ioFailure_ = false;
+    bool inactiveSlot_ = false;
     unsigned failureCount_ = 0;
     BatteryOutcome requestOutcome_ = BatteryOutcome::NoResponse;
 };
@@ -333,18 +339,20 @@ std::wstring PhysicalKey(const HidColl& c, const std::vector<HidColl>& collectio
     return container.empty() ? path : container;
 }
 
+enum class PollResult { Unresolved, IdleReceiver, Reported };
+
 // Polls one physical device (receiver, cable or Bluetooth link) given its HID++ collections.
-// `suffix` keeps the fallback keys of identical receivers apart. Returns true if it reported a device.
-bool PollLogitechDevice(PollContext& ctx, USHORT pid, const std::vector<const HidColl*>& shorts,
-                        const std::vector<const HidColl*>& longs, const std::wstring& suffix,
-                        const std::wstring& group) {
-    if (shorts.empty() && longs.empty()) return false;
+// `suffix` keeps the fallback keys of identical receivers apart.
+PollResult PollLogitechDevice(PollContext& ctx, USHORT pid, const std::vector<const HidColl*>& shorts,
+                              const std::vector<const HidColl*>& longs, const std::wstring& suffix,
+                              const std::wstring& group) {
+    if (shorts.empty() && longs.empty()) return PollResult::Unresolved;
     const auto& physical = *(longs.empty() ? shorts[0] : longs[0]);
     const auto& transport = group.rfind(L"container:", 0) == 0 ? group : physical.transportId;
     Hidpp h;
     if (!h.Open(shorts.empty() ? nullptr : shorts[0], longs.empty() ? nullptr : longs[0])) {
         if (!transport.empty()) ctx.transportOutcomes[transport] = BatteryOutcome::QueryFailed;
-        return false;
+        return PollResult::Unresolved;
     }
     if (!transport.empty()) ctx.transportOutcomes[transport] = BatteryOutcome::NoResponse;
 
@@ -372,6 +380,9 @@ bool PollLogitechDevice(PollContext& ctx, USHORT pid, const std::vector<const Hi
         indices = { 1, 2, 3, 4, 5, 6 };
 
     bool any = false;
+    // A C547 with an unreachable PRO X explicitly rejects all six slot pings.
+    // Timeouts and responsive devices without battery data remain unresolved.
+    bool idle = pid == 0xC547 && isReceiver && !bluetooth;
     // C534 keyboards can take over a second to wake (issue #4116). Allow one extra
     // ping per physical receiver per poll, not per slot, to bound the added latency.
     bool wakeRetryAvailable = pid == 0xC534;
@@ -407,6 +418,7 @@ bool PollLogitechDevice(PollContext& ctx, USHORT pid, const std::vector<const Hi
                 ? (p.size() >= 3 && p[0] >= 2 ? BatteryOutcome::NoResponse : BatteryOutcome::InvalidResponse)
                 : h.requestOutcome();
         }
+        if (!h.inactiveSlot()) idle = false;
         bool found = false;
         if (r == 1 && p.size() >= 3 && p[0] >= 2) {
             const bool reportedName = ReadNameAndType20(h, idx, s);
@@ -443,7 +455,8 @@ bool PollLogitechDevice(PollContext& ctx, USHORT pid, const std::vector<const Hi
     }
     if (!transport.empty() && h.hadIoFailure())
         ctx.transportOutcomes[transport] = BatteryOutcome::QueryFailed;
-    return any;
+    if (any) return PollResult::Reported;
+    return idle ? PollResult::IdleReceiver : PollResult::Unresolved;
 }
 
 }  // namespace
@@ -471,16 +484,19 @@ void PollLogitech(PollContext& ctx) {
                 if (std::find(groups.begin(), groups.end(), k) == groups.end()) groups.push_back(k);
             }
 
-        bool any = false;
+        bool any = false, allIdle = !groups.empty();
         for (size_t g = 0; g < groups.size(); ++g) {
             std::vector<const HidColl*> shorts, longs;
             for (const HidColl* c : allShorts) if (PhysicalKey(*c, ctx.colls) == groups[g]) shorts.push_back(c);
             for (const HidColl* c : allLongs) if (PhysicalKey(*c, ctx.colls) == groups[g]) longs.push_back(c);
             // Keys of the first device stay as they were; a second identical receiver gets "#2", ...
             std::wstring suffix = g ? L"#" + std::to_wstring(g + 1) : L"";
-            if (PollLogitechDevice(ctx, pid, shorts, longs, suffix, groups[g])) any = true;
+            auto result = PollLogitechDevice(ctx, pid, shorts, longs, suffix, groups[g]);
+            if (result == PollResult::Reported) any = true;
+            if (result != PollResult::IdleReceiver) allIdle = false;
         }
+        // Claim idle receivers for this poll only. Never cache them as battery readings.
         if (any) g_hidppSeen.insert(pid);
-        if (any || g_hidppSeen.count(pid)) ctx.Claim(vid, pid);
+        if (allIdle || any || g_hidppSeen.count(pid)) ctx.Claim(vid, pid);
     }
 }

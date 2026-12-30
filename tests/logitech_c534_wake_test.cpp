@@ -9,7 +9,7 @@
 
 namespace {
 using Clock = std::chrono::steady_clock;
-enum class Mode { Wake, Awake, Silent, WriteFailure, Empty, Offline, Legacy };
+enum class Mode { Wake, Awake, Silent, WriteFailure, Empty, Offline, Legacy, NoBattery, FeatureError };
 struct Receiver {
     std::map<BYTE, Mode> modes;
     std::map<BYTE, int> pings;
@@ -82,7 +82,9 @@ bool HidDev::Write(const std::vector<BYTE>& r, int timeout) {
                     ready += std::chrono::milliseconds(187);
                 }
                 break;
+            case Mode::NoBattery:
             case Mode::Awake: Reply(r, 2, 0, 0x5A); break;
+            case Mode::FeatureError: Error(r, 0x08); pending[2] = 0xFF; break;
             case Mode::Silent: break;
             case Mode::WriteFailure: return false;
             case Mode::Empty: Error(r, 0x08); break;
@@ -91,7 +93,7 @@ bool HidDev::Write(const std::vector<BYTE>& r, int timeout) {
         }
     } else if (r[2] == 0 && r[3] == 0x0D) {
         // Expose only BATTERY_STATUS, so the real driver takes its normal HID++ 2.0 path.
-        Reply(r, r[4] == 0x10 && r[5] == 0x00 ? 2 : 0);
+        Reply(r, mode != Mode::NoBattery && r[4] == 0x10 && r[5] == 0x00 ? 2 : 0);
     } else if (r[2] == 2 && r[3] == 0x0D) {
         Reply(r, 30, 0, 0);
     } else if (r[2] == 0x81 && r[3] == 0x0D && mode == Mode::Legacy) {
@@ -173,5 +175,34 @@ int main() {
     assert(ctx.out.size() == 2 && Pings(c, 1) == 2 && Pings(second, 1) == 2);
     assert(ctx.out[0].key == L"logi:C534:1" && ctx.out[1].key == L"logi:C534#2:1");
 
+    // A paired but unreachable PRO X on C547 returns 8F/08 on all six pings.
+    // Keep the idle receiver out of the unsupported list for this poll only.
+    auto light = Collection(0xC547, L"8&33333333&0");
+    light.transportId = L"container:light";
+    Configure(light, {});
+    ctx = Poll({light});
+    assert(ctx.out.empty() && ctx.IsClaimed(0x046D, 0xC547));
+    assert(ctx.slotOutcomes.at({light.transportId, 1}) == BatteryOutcome::QueryFailed);
+    for (BYTE i = 1; i <= 6; ++i) assert(Pings(light, i) == 1);
+    Configure(light, {{1, Mode::Offline}});
+    ctx = Poll({light});
+    assert(ctx.out.empty() && ctx.IsClaimed(0x046D, 0xC547));
+
+    for (Mode m : { Mode::NoBattery, Mode::WriteFailure, Mode::Silent, Mode::FeatureError }) {
+        Configure(light, {{1, m}});
+        ctx = Poll({light});
+        assert(ctx.out.empty() && !ctx.IsClaimed(0x046D, 0xC547));
+    }
+    auto peer = Collection(0xC547, L"8&44444444&0");
+    Configure(peer, {});
+    Configure(light, {{1, Mode::NoBattery}});
+    ctx = Poll({peer, light});
+    assert(ctx.out.empty() && !ctx.IsClaimed(0x046D, 0xC547));
+    Configure(other, {});
+    assert(!Poll({other}).IsClaimed(0x046D, 0xC548));
+
+    Configure(light, {{1, Mode::Awake}});
+    ctx = Poll({peer, light});
+    assert(ctx.out.size() == 1 && ctx.out[0].percent == 30 && ctx.IsClaimed(0x046D, 0xC547));
     std::puts("logitech_c534_wake_test: ok");
 }
