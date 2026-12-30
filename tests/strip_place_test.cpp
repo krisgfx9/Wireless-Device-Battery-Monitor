@@ -47,6 +47,38 @@ static Taskbar Rtl() {
 
 int main() {
     Rect r;
+    // At 200% DPI the compact battery rings still need 161 px. The monitor next
+    // to the tray leaves only 47 px after the last task button.
+    {
+        Taskbar t;
+        t.bar = { 0, 2064, 3840, 2160 };
+        t.hasTray = t.hasApps = true;
+        t.tray = { 3200, 2064, 3840, 2160 };
+        t.apps = { 0, 2064, 3014, 2160 };
+        t.others = { { 3061, 2064, 3191, 2160 } };
+        int x = 2896;
+        CHECK(!FitHorizontal(t, 161, 96, 4, x) && x == 2896);
+        t.apps.right = 2892;  // just enough room again, including both margins
+        CHECK(FitHorizontal(t, 161, 96, 4, x) && x == 2896);
+        t.apps.right++;
+        CHECK(!FitHorizontal(t, 161, 96, 4, x));
+        t.apps.left = 500;  // centred apps leave a gap before Start
+        CHECK(FitHorizontal(t, 161, 96, 4, x) && x == 335);
+        t.hasApps = false;
+        x = 2896;
+        CHECK(FitHorizontal(t, 161, 96, 4, x) && x == 2896);
+    }
+    // Client x on a mirrored bar, including when the monitor has a negative origin.
+    {
+        Taskbar t = Rtl();
+        for (Rect* part : { &t.bar, &t.tray, &t.apps, &t.others[0], &t.others[1] }) {
+            part->left -= 1920;
+            part->right -= 1920;
+        }
+        int x = 1520;
+        CHECK(FitHorizontal(t, 161, 48, 4, x) && x == 1435);
+        CHECK(FitHorizontal(t, 161, 48, 4, x) && x == 1435);
+    }
     // Each spot on a horizontal left-to-right taskbar.
     {
         Taskbar t = Horizontal();

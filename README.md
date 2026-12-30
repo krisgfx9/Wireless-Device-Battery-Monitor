@@ -617,7 +617,7 @@ the NuPhy Halo96, ArmorX and the Xbox (XInput) fallback.
 
 ## Limitations
 
-- **Crowded taskbars:** with a very full centered Windows 11 taskbar, the app buttons can reach the widget. On Windows 10 the task-button area is narrowed automatically.
+- **Crowded taskbars:** on a horizontal Windows 11 taskbar the strip moves to the nearest free space. If even the compact strip cannot fit, it hides until space returns. Other monitors keep their strips. When none are visible, a tray icon keeps the menu available. On Windows 10 the task-button area is narrowed automatically.
 - **Phones:** read from a file Phone Link writes for the Start menu companion card, which is not a documented API and may change with Phone Link updates. The phone shows while Phone Link reports it as connected; a card older than 3 hours is shown dimmed. The card also says when the phone is charging, which shows as the charging bolt.
 - **Razer HyperSpeed Multi-Device:** compatible receivers can report the mouse and keyboard separately, even when one sleeps. See [receiver protocol and tested hardware](docs/razer_hyperspeed.md).
 - **Idle devices:** Windows keeps the last confirmed value for a Lofree Flow 2 or an identified Logitech MX Master 4 while the matching receiver is present. Other models keep their existing retention periods. A question mark means no trusted reading is available for that connection. See [last-known readings](docs/last-known-battery.md).

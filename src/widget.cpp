@@ -125,6 +125,7 @@ bool g_dragFloat = false;                 // the floating strip itself is being 
 // strip is shown instead so the levels never disappear.
 std::wstring g_choice = L"all";
 bool g_primaryHidden = false;
+bool g_noSpace = false;  // the primary strip has no free gap this pass
 HWND g_dpiBar;  // while a mirror is painted or placed, Px() uses its taskbar's DPI
 
 const wchar_t* kClass = L"WirelessBatteryWidget";
@@ -368,7 +369,6 @@ int Lo(const RECT& r, bool vertical) { return vertical ? r.top : r.left; }
 int Hi(const RECT& r, bool vertical) { return vertical ? r.bottom : r.right; }
 std::vector<Span> g_spans;   // guarded by g_wbLock
 bool g_wbMirrors;            // guarded by g_wbLock: measure secondary taskbars too
-bool g_wbFarLeft;            // guarded by g_wbLock: measure the primary taskbar too (far-left spot)
 std::vector<HWND> g_wbExtra; // guarded by g_wbLock: taskbars another strip sits on (widget::MeasureTaskbars)
 
 IUIAutomationCondition* StringCondition(IUIAutomation* uia, PROPERTYID prop, const wchar_t* value) {
@@ -600,10 +600,11 @@ DWORD WINAPI WidgetsButtonThread(LPVOID) {
             }
         }
         AcquireSRWLockShared(&g_wbLock);
-        bool mirrors = g_wbMirrors, farLeft = g_wbFarLeft;
+        bool mirrors = g_wbMirrors;
         ReleaseSRWLockShared(&g_wbLock);
         std::vector<Span> spans;
-        if (bar && farLeft && uia && IsWindow(bar) && IsXamlTaskbar(bar)) spans.push_back(MeasureSpan(uia, bar));
+        // Even compact rings can run into the last app on a full taskbar.
+        if (bar && uia && IsWindow(bar) && IsXamlTaskbar(bar)) spans.push_back(MeasureSpan(uia, bar));
         if (bar && mirrors && uia)
             for (HWND t = FindWindowExW(nullptr, nullptr, L"Shell_SecondaryTrayWnd", nullptr); t;
                  t = FindWindowExW(nullptr, t, L"Shell_SecondaryTrayWnd", nullptr))
@@ -1953,6 +1954,7 @@ void Destroy() {
     SetMeasureMirrors(false);
     DestroyFloat();
     g_primaryHidden = false;  // the next Create() decides again
+    g_noSpace = false;
     if (g_wbWake) WatchWidgetsButton(nullptr);
     if (g_card) { DestroyWindow(g_card); g_card = nullptr; }
     g_cardItem = g_hoverItem = -1;
@@ -2120,12 +2122,7 @@ void SetVerticalPlace(VerticalPlace place) {
 bool Vertical() { return g_wnd && g_vertical; }
 
 void ApplyLeftSpot() {
-    // The last two: crowding checks the task buttons, and a dragged spot steps around them.
-    bool on = g_farLeft || g_beforeApps || g_afterApps || g_ringWhenCrowded || LoadAlong() >= 0;
-    AcquireSRWLockExclusive(&g_wbLock);
-    g_wbFarLeft = on;  // measure the primary taskbar too
-    ReleaseSRWLockExclusive(&g_wbLock);
-    if (on && g_wbWake) SetEvent(g_wbWake);  // measure the taskbar now, not in 5 s
+    if (g_wbWake) SetEvent(g_wbWake);
     if (g_wnd) Reposition();
 }
 
@@ -2260,9 +2257,15 @@ std::wstring MonitorIdAt(POINT pt) {
 
 int TaskbarCount() { return 1 + (int)SecondaryTaskbars().size(); }
 
+bool NeedsTrayAccess() {
+    return g_noSpace && std::none_of(g_mirrors.begin(), g_mirrors.end(),
+                                    [](const Mirror& m) { return IsWindowVisible(m.wnd); });
+}
+
 bool Reposition() {
     if (!Alive()) return false;
     if (g_dragging) return true;  // the mouse places the strip until the drop
+    g_noSpace = false;
     LoadFloat();
     if (g_floatMode && !g_myFinder) {  // floating: only the desktop popup shows
         SetPrimaryHidden(true);
@@ -2502,6 +2505,18 @@ bool Reposition() {
         POINT fp{ farX, bar.top };
         ScreenToClient(g_taskbar, &fp);
         left = fp.x;
+    }
+
+    // Windows 11 cannot shrink the app area. Recheck the final width, including
+    // automatic rings, against the apps, tray and neighbouring monitor widgets.
+    // Hiding only the primary child keeps polling and the other monitors alive.
+    if (IsXamlTaskbar(g_taskbar)) {
+        strip_place::Taskbar t;
+        if (ReadBar(g_taskbar, t, false) && !strip_place::FitHorizontal(t, g_size.cx, g_size.cy, Px(2), left)) {
+            g_noSpace = true;
+            if (Shown(g_wnd)) ShowWindow(g_wnd, SW_HIDE);
+            return true;
+        }
     }
 
     // Windows 10: Explorer re-expands the task buttons on its own layout passes; narrow them again.

@@ -185,6 +185,18 @@ inline bool PlaceNear(const Taskbar& t, int centre, int length, int thickness, i
     return true;
 }
 
+// Check the final horizontal strip width after automatic style changes. The
+// preferred and resulting positions are taskbar client coordinates, mirrored
+// on RTL taskbars. Leave the preference alone until UI Automation is ready.
+inline bool FitHorizontal(const Taskbar& t, int width, int height, int gap, int& left) {
+    if (!t.hasApps || !t.hasTray) return true;
+    const int centre = t.rtl ? t.bar.right - left - width / 2 : t.bar.left + left + width / 2;
+    Rect fit;
+    if (!PlaceNear(t, centre, width, height, gap, fit)) return false;
+    left = t.rtl ? t.bar.right - fit.right : fit.left - t.bar.left;
+    return true;
+}
+
 // The centre to save for a strip dropped at `centre` on `t`: where PlaceNear() puts it with `keepClear` (another strip
 // that is placed around this one and must not be pushed away, e.g. Now Playing beside the battery strip) blocked too,
 // each widened by `margin` along the bar: that strip's own gap plus slack for the rounding of the saved fraction. The

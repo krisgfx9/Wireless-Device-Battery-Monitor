@@ -152,6 +152,8 @@ const std::wstring& MonitorChoice();
 // Re-checks the taskbar layout and moves the widget if needed; call about once a second.
 // Returns false when the taskbar it was attached to is gone.
 bool Reposition();
+// No taskbar has a visible strip while the primary bar is crowded.
+bool NeedsTrayAccess();
 
 // ---- for other strips on the taskbar (the Now Playing strip) ----
 // Reads what is on `bar` (screen coordinates) to place another strip there with strip_place::Place(): the

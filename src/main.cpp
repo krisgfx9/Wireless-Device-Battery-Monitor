@@ -1354,7 +1354,8 @@ void OnHotkey(int id) {
 }
 
 void UpdatePlaceholder() {
-    if (g_useWidget && !g_emptyToTray) {
+    const bool crowded = g_useWidget && !g_emptyToTray && widget::NeedsTrayAccess();
+    if (g_useWidget && !g_emptyToTray && !crowded) {
         if (g_placeholder) { TrayDelete(PLACEHOLDER_ID); g_placeholder = false; }
         return;
     }
@@ -1362,7 +1363,7 @@ void UpdatePlaceholder() {
     for (auto& [k, e] : g_entries) any |= e.added;
     if (!any && !g_placeholder) {
         if (!g_placeholderIcon) g_placeholderIcon = EmptyIcon(L"\u2013");
-        g_placeholder = TrayShow(false, PLACEHOLDER_ID, g_placeholderIcon,
+        g_placeholder = TrayShow(false, PLACEHOLDER_ID, g_placeholderIcon, crowded ? L"BatteryHub" :
                                  std::wstring(L"BatteryHub\n") + T(L"No devices with battery info found"));
     } else if (any && g_placeholder) {
         TrayDelete(PLACEHOLDER_ID);
@@ -2130,6 +2131,8 @@ void Reconcile() {
         UpdateWidget();
     } else if (g_useWidget) {
         widget::Reposition();
+        // Keep the menu reachable even on a single crowded monitor.
+        if (!g_emptyToTray && g_placeholder != widget::NeedsTrayAccess()) UpdatePlaceholder();
     } else {
         // Retry tray icons whose NIM_ADD failed while the shell notification area was starting.
         bool anyAdded = false;
