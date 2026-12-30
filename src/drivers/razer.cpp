@@ -199,6 +199,13 @@ void PollRazer(PollContext& ctx) {
         }
     };
     for (auto [vid, pid] : ctx.Products(0x1532)) {
+        // The mains-powered Thunderbolt 5 Dock Chroma shares the 91-byte
+        // feature report and can return a spurious 0% battery reading.
+        if (pid == 0x0F52) {
+            ctx.Claim(vid, pid);
+            ctx.accessories.push_back({L"razer:0F52", L"Razer TB5 Dock", L"Razer Thunderbolt 5 Dock Chroma"});
+            continue;
+        }
         DeviceKind kind = Kind(ctx.colls, vid, pid);
         for (const HidColl* c : ctx.Find(vid, pid, [](const HidColl& c) { return c.featLen() == 91; })) {
             HidDev d;

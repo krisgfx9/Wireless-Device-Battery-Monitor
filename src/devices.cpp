@@ -210,6 +210,7 @@ DevicePollSnapshot PollDevicesSnapshot() {
     snapshot.transportOutcomes = std::move(ctx.transportOutcomes);
     snapshot.slotOutcomes = std::move(ctx.slotOutcomes);
     snapshot.devices = DedupeByKey(std::move(ctx.out));
+    snapshot.accessories = std::move(ctx.accessories);
     return snapshot;
 }
 

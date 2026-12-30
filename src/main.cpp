@@ -115,6 +115,7 @@ constexpr UINT MIC_ICON_ID = 3;  // tray icon showing whether the default microp
 constexpr UINT MIXER_ICON_ID = 4;  // tray icon with the master volume; click: the "App volumes" mixer
 
 enum MenuId : UINT { ID_REFRESH = 100, ID_EXIT, ID_DASHBOARD, ID_SETTINGS, ID_UPDATE, ID_DEVICE_HELP, ID_SUPPORT, ID_DEVICE_FIRST = 1000 };
+constexpr UINT ID_ACCESSORY_FIRST = 200;
 bool g_displayFusionBars = false;  // "Also on DisplayFusion taskbars" (off by default)
 enum DeviceCmd : UINT { DEV_TOGGLE, DEV_MONITOR, DEV_HISTORY, DEV_DASHBOARD, DEV_SETTINGS, DEV_STRIDE = 8 };
 // A headset's "Headset settings": ID_HSC_FIRST + device index * kSlotCount + headset_settings slot (first 64 devices).
@@ -297,6 +298,7 @@ void CopyText(const std::wstring& text) {
     CloseClipboard();
 }
 std::vector<DeviceStatus> g_unsupported;  // seen wireless mice / keyboards without a battery driver, menu only (PR #2463)
+std::vector<ConnectedAccessory> g_accessories;
 std::map<std::wstring, alerts::LowLatch> g_alertLatches;  // survive transient removal of a device
 #ifdef KRISPY_SHOTS
 const wchar_t* g_menuShots = nullptr;  // test builds: save the menus as pictures instead of opening them
@@ -1705,7 +1707,7 @@ void UpdateStatusSnapshot() {
         }
         devices.push_back(std::move(d));
     }
-    WriteStatusSnapshot(devices, "snapshot", LOW_BATTERY);
+    WriteStatusSnapshot(devices, "snapshot", LOW_BATTERY, g_accessories);
 }
 
 void Reconcile();
@@ -1943,6 +1945,7 @@ void RefreshReadingAge() {
 }
 
 void OnResults(DevicePollSnapshot& poll) {
+    g_accessories = std::move(poll.accessories);
     auto& results = poll.devices;
     g_unsupported.clear();
     results.erase(std::remove_if(results.begin(), results.end(), [](const DeviceStatus& s) {
@@ -2962,6 +2965,8 @@ Group HeadsetGroup(const std::wstring& key, const hsc::Info& info) {
 }
 
 std::vector<Group> DeviceGroups(const std::wstring& key) {
+    for (const auto& a : g_accessories)
+        if (a.key == key) return {{T(L"Device"), {ButtonRow(a.model, {}, a.key)}, L""}};
     auto found = g_entries.find(key);
     if (found == g_entries.end()) return {};
     const TrayEntry& e = found->second;
@@ -3468,6 +3473,8 @@ std::vector<settings_window::Device> SettingsDevices() {
         v.faint = d.st == gear::St::Asleep || d.st == gear::St::Off || d.st == gear::St::Unknown;
         out.push_back(std::move(v));
     }
+    for (const auto& a : g_accessories)
+        out.push_back({a.key, a.name, T(L"Connected"), L"USB HID", "usb"});
     return out;
 }
 
@@ -3501,7 +3508,7 @@ void ShowMenu() {
     GetCursorPos(&menuPt);
     const std::wstring menuMonitor = widget::TaskbarCount() > 1 ? widget::MonitorIdAt(menuPt) : std::wstring();
     const std::vector<TrayEntry*> all = OrderedEntries(false);
-    if (all.empty()) AppendMenuW(m, MF_STRING | MF_GRAYED, 0, T(L"No devices with battery info found"));
+    if (all.empty() && g_accessories.empty()) AppendMenuW(m, MF_STRING | MF_GRAYED, 0, T(L"No devices with battery info found"));
     const auto add = [&](HMENU to, TrayEntry* e) {
         const std::wstring& k = e->st.key;
         const UINT base = ID_DEVICE_FIRST + (UINT)keys.size() * DEV_STRIDE;
@@ -3546,6 +3553,17 @@ void ShowMenu() {
             AppendMenuW(m, MF_POPUP, (UINT_PTR)more, TF(L"{count} more devices", { { L"count", std::to_wstring(all.size() - first.size()) } }).c_str());
             deco((UINT_PTR)more, "dots");
         }
+    }
+    // The menu pumps messages, so a new poll can arrive before a click.
+    std::vector<std::wstring> accessoryKeys;
+    for (const auto& a : g_accessories) {
+        const UINT id = ID_ACCESSORY_FIRST + (UINT)accessoryKeys.size();
+        if (id >= ID_DEVICE_FIRST) break;
+        accessoryKeys.push_back(a.key);
+        AppendMenuW(m, MF_STRING, id, (a.name + L"  \u00B7  " + T(L"Connected")).c_str());
+        auto& row = deco(id, "usb");
+        row.text = a.name;
+        row.right = T(L"Connected");
     }
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     if (updates::Found() && !packaged::IsPackaged()) {
@@ -3603,7 +3621,9 @@ void ShowMenu() {
         case ID_UPDATE: updates::Activate(g_hwnd); return;
         case ID_EXIT: DestroyWindow(g_hwnd); return;
     }
-    if (cmd >= ID_HSC_FIRST && cmd < ID_HSC_FIRST + HSC_MAX_DEVICES * headset_settings::kSlotCount) {
+    if (cmd >= ID_ACCESSORY_FIRST && cmd < ID_ACCESSORY_FIRST + accessoryKeys.size()) {
+        settings_window::Show(settings_window::kDevices, accessoryKeys[cmd - ID_ACCESSORY_FIRST]);
+    } else if (cmd >= ID_HSC_FIRST && cmd < ID_HSC_FIRST + HSC_MAX_DEVICES * headset_settings::kSlotCount) {
         const size_t index = (cmd - ID_HSC_FIRST) / headset_settings::kSlotCount;
         if (index < hscFor.size() && hscFor[index])
             ApplyHeadsetSetting(keys[index], *hscFor[index], (int)((cmd - ID_HSC_FIRST) % headset_settings::kSlotCount));

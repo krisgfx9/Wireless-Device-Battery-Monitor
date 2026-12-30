@@ -118,6 +118,7 @@ any faster.
 | `version` | Document version, currently `1`. |
 | `updated` | UTC time the snapshot was generated, ISO 8601. |
 | `source` | `snapshot` (only in `status.json`). |
+| `accessories` | Optional top-level array in `status.json` for connected accessories without battery readings. For example, `[{"key":"razer:0F52","name":"Razer Thunderbolt 5 Dock Chroma","connected":true}]`. Treat a missing array as empty. |
 | `key` | Stable device id (the same value the app uses for hiding and ordering). |
 | `kind` | `headset`, `mouse`, `keyboard`, `gamepad`, `phone` or `other`. |
 | `percent` | Current or retained percentage, including zero. `-1` indicates no displayed value. |

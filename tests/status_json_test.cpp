@@ -34,6 +34,11 @@ void TestEmptyList() {
     assert(Has(json, "\"source\": \"snapshot\""));
     assert(Has(json, "\"updated\": \"2026-11-17T10:00:00Z\""));
     assert(Has(json, "\"devices\": []"));
+    assert(!Has(json, "\"accessories\""));
+    const auto dock = BuildStatusJson({}, "snapshot", 15, "2026-11-17T10:00:00Z",
+                                      {{L"razer:0F52", L"Razer TB5 Dock", L"Dock Chroma"}});
+    assert(Has(dock, "\"accessories\": [{\"key\": \"razer:0F52\", \"name\": \"Dock Chroma\", \"connected\": true}]"));
+    assert(Has(dock, "\"devices\": []") && !Has(dock, "\"percent\"") && !Has(dock, "\"low\""));
 }
 
 void TestDevice() {

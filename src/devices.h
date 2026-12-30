@@ -116,6 +116,11 @@ inline std::vector<DeviceStatus> DedupeByKey(std::vector<DeviceStatus> list) {
 // Queries every supported device. Blocking (can take a second or two); call from a worker thread.
 std::vector<DeviceStatus> PollAllDevices();
 
+// Connection-only accessories stay outside battery history, alerts and taskbar levels.
+struct ConnectedAccessory {
+    std::wstring key, name, model;
+};
+
 // The resident app needs evidence of receiver presence even on a silent poll.
 struct DevicePollSnapshot {
     std::vector<DeviceStatus> devices;
@@ -125,6 +130,7 @@ struct DevicePollSnapshot {
     std::map<std::wstring, BatteryOutcome> transportOutcomes;
     std::map<std::pair<std::wstring, int>, BatteryOutcome> slotOutcomes;
     bool inventoryComplete = false;
+    std::vector<ConnectedAccessory> accessories;
 };
 #ifdef _WIN32
 DevicePollSnapshot PollDevicesSnapshot();

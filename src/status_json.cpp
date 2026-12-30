@@ -62,12 +62,22 @@ const char* KindId(DeviceKind kind) {
 std::string JsonQuote(const std::wstring& text) { return Quoted(Utf8(text)); }
 
 std::string BuildStatusJson(const std::vector<StatusDevice>& devices, const std::string& source,
-                            int lowThreshold, const std::string& updated) {
+                            int lowThreshold, const std::string& updated,
+                            const std::vector<ConnectedAccessory>& accessories) {
     std::string out;
     out += "{\n";
     out += "  \"version\": 1,\n";
     out += "  \"updated\": " + Quoted(updated) + ",\n";
     out += "  \"source\": " + Quoted(source) + ",\n";
+    if (!accessories.empty()) {
+        out += "  \"accessories\": [";
+        for (size_t i = 0; i < accessories.size(); ++i) {
+            const auto& a = accessories[i];
+            if (i) out += ", ";
+            out += "{\"key\": " + JsonQuote(a.key) + ", \"name\": " + JsonQuote(a.model) + ", \"connected\": true}";
+        }
+        out += "],\n";
+    }
     out += "  \"devices\": [";
     for (size_t i = 0; i < devices.size(); i++) {
         const StatusDevice& d = devices[i];
@@ -139,13 +149,14 @@ std::wstring StatusSnapshotPath() {
     return std::wstring(dir) + L"\\WirelessBattery\\status.json";
 }
 
-bool WriteStatusSnapshot(const std::vector<StatusDevice>& devices, const std::string& source, int lowThreshold) {
+bool WriteStatusSnapshot(const std::vector<StatusDevice>& devices, const std::string& source, int lowThreshold,
+                         const std::vector<ConnectedAccessory>& accessories) {
     std::wstring path = StatusSnapshotPath();
     size_t slash = path.find_last_of(L'\\');
     if (slash == std::wstring::npos || slash == 0) return false;
     CreateDirectoryW(path.substr(0, slash).c_str(), nullptr);  // ERROR_ALREADY_EXISTS is fine
 
-    std::string json = BuildStatusJson(devices, source, lowThreshold, IsoTimestampNow());
+    std::string json = BuildStatusJson(devices, source, lowThreshold, IsoTimestampNow(), accessories);
     std::wstring tmp = path + L".tmp";
     HANDLE f = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (f == INVALID_HANDLE_VALUE) return false;

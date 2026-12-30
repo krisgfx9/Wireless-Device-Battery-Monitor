@@ -39,7 +39,8 @@ std::string JsonQuote(const std::wstring& text);
 // The document shared by `--json` and status.json. `source` is "cli" or "snapshot"; `updated` is
 // passed in so tests can be deterministic (see IsoTimestampNow).
 std::string BuildStatusJson(const std::vector<StatusDevice>& devices, const std::string& source,
-                            int lowThreshold, const std::string& updated);
+                            int lowThreshold, const std::string& updated,
+                            const std::vector<ConnectedAccessory>& accessories = {});
 
 // Current UTC time as "2026-11-17T12:34:56Z".
 std::string IsoTimestampNow();
@@ -49,4 +50,5 @@ std::wstring StatusSnapshotPath();
 
 // Writes the snapshot atomically (temp file, then rename). Failures are silent: the app must keep
 // working when the folder is read-only.
-bool WriteStatusSnapshot(const std::vector<StatusDevice>& devices, const std::string& source, int lowThreshold);
+bool WriteStatusSnapshot(const std::vector<StatusDevice>& devices, const std::string& source, int lowThreshold,
+                         const std::vector<ConnectedAccessory>& accessories = {});
