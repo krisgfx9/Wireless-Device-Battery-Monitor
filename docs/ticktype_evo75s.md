@@ -59,10 +59,36 @@ aa ff 01 01 00 00 64 02   01 01 ff 00 00 39 00 02 0a 00 01 01 00 ff ff ff 10 10 
 The driver checks the complete reply length, header, command, key, requested length and
 address, reply checksum, and 7-bit percentage range (anything above 100 is rejected, not
 clamped or wrapped). Bit 7 is independent of the level, including when the level is 100.
-Because the response has both charging and not-charging states, the driver marks the charge
-state as known; it does not infer full charge from 100% or flag battery health, millivolts,
-or a second battery. Only the not-charging state was observed on hardware; the charging bit
-is from the vendor's decoder. Misreported frames should be checked against the vendor app.
+The driver marks the charge state as known; it does not flag battery health, millivolts,
+or a second battery, or report a charge-complete event.
+
+### Charging at 100% is a placeholder
+
+The original capture above was on battery. Further read-only hardware checks on 2026-12-31
+found that a charging reply carries a placeholder, not a trustworthy state of charge. On
+the attached receiver, 84 valid `GetFunc(0)` replies over about 38.8 seconds all contained
+`E4` at byte 40: `(0xE4 & 0x7F)` is 100%, and bit 7 is set. The retained BatteryHub history
+for this device had reported 14% on battery at 17:42, then 100% with charging set at
+18:08 and 18:39, 37% on battery at 18:54, and 100% with charging set again at 19:02
+(UTC+8). Those sparse records do not give an independent state-of-charge measurement or
+show when the battery was actually full. They do show that the charging percentage
+cannot be used as a normal level or a completion signal.
+
+When bit 7 is set and the 7-bit level is 100, the driver leaves `percent` at `-1` (unknown)
+and reports `charging = true`. This follows the same policy as other drivers in this
+repository for devices that report a charging placeholder. Other charging percentages
+are still reported, without claiming the battery is full. The application keeps the last confirmed
+on-battery percentage, if any, dimmed as last-known while displaying charging; it does
+not feed the placeholder to history, low-battery alerts, charge estimates, or a
+fully-charged notification. With no earlier on-battery percentage (for example, starting
+the app while already charging), it shows charging without a number. Only `E4` was sampled
+during charging; the driver does not assume that a different charging level means the
+battery is full.
+
+When bit 7 clears, the 7-bit level is reported normally, including a real 100% on battery.
+The driver does not remember its own percentage across application restarts, estimate
+the real level from the placeholder, or try to detect charge completion from it. A
+last-known number is not a live reading or a claim that the battery is full.
 
 One GET is sent per poll, with a 400 ms write timeout and an absolute 500 ms reply deadline.
 Unrelated input reports are ignored while that deadline is running. If the write or reply
@@ -73,8 +99,10 @@ BatteryHub polls; use its normal pause/idle-preview options if desired.
 ## Regression tests
 
 The unit test uses the captured reply (with battery values varied and checksums recalculated)
-and a mock HID layer. It checks bounds, both power states, all frame fields, exact device/
-transport gating, writes and timeout bounds. It needs no keyboard.
+and a mock HID layer. It checks bounds, both power states, the charging placeholder policy,
+missing-baseline charging, carried last-known values, unplugging to a real level (including
+100%), full-charge alerts and the shared battery-state policy. It also checks all frame
+fields, exact device/transport gating, writes and timeout bounds. It needs no keyboard.
 
 ```text
 g++ -std=c++17 -O2 -Wall -D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00 tests/ticktype_evo75s_driver_test.cpp src/drivers/ticktype_evo75s.cpp -o build/ticktype_evo75s_driver_test.exe
@@ -83,6 +111,6 @@ build/ticktype_evo75s_driver_test.exe
 
 For a hardware check build `BatteryHub.exe`, keep the 2.4 GHz receiver connected and wake the
 keyboard, then run `BatteryHub.exe --list` or `BatteryHub.exe --json` and look for
-`EVO75s 2.4G [2.4 GHz receiver]` and the reported level. On the test machine the native CLI
-returned 57% for this device. With the vendor configuration page open, compare its battery
-indicator, not an estimate, before charging-state transitions.
+`EVO75s 2.4G [2.4 GHz receiver]` and the reported level. On the first capture the native
+CLI returned 57% for this device. While charging, expect the charging state without a
+fresh percentage; a retained lower number is last-known, not a live measurement.

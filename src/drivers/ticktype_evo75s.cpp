@@ -9,6 +9,10 @@
 // The cold getInitDeviceInfo() routine supplies that function buffer. Its query is read-only:
 // one GetFunc request covers the battery register; no initialization, writes or vendor app
 // are needed. The captured request/reply and the hardware limits are in docs/ticktype_evo75s.md.
+// A charging report of 100% is a placeholder, not a usable state-of-charge: the attached keyboard
+// returned 0xE4 throughout a read-only sample, even after a much lower non-charging reading.
+// Withhold that level and let the app keep the last confirmed reading, as on other devices with
+// a charging placeholder. Other charging percentages and a non-charging 100% remain valid.
 #include "drivers.h"
 
 namespace {
@@ -89,10 +93,10 @@ void PollTicktypeEvo75s(PollContext& ctx) {
         s.name = kProduct;
         s.kind = DeviceKind::Keyboard;
         s.via = L"2.4 GHz receiver";
-        s.percent = percent;
+        s.percent = charging && percent == 100 ? -1 : percent;
         s.charging = charging;
-        // The GET carries both active and inactive charging states, so a charging 100%
-        // is not misreported as fully charged. No separate full-charge flag is read.
+        // The reply confirms charging, not a charge level or a full-charge flag. The UI can
+        // show charging without a level and retain the last confirmed non-charging reading.
         s.chargeKnown = true;
         s.outcome = BatteryOutcome::Reported;
         ctx.Add(s, kVid, kPid);

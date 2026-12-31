@@ -1,4 +1,7 @@
 #include "../src/drivers/drivers.h"
+#include "../src/alert_rules.h"
+#include "../src/battery_state.h"
+#include "../src/charge_estimate.h"
 #include <cstdlib>
 #include <cstdio>
 #include <string>
@@ -53,6 +56,12 @@ std::vector<BYTE> Reply(BYTE value) {
     return r;
 }
 
+// 0xE4 is the observed charging placeholder: report charging, not a fresh 100%. Other valid
+// charging percentages still pass through; a non-charging 100% is a real level.
+int ExpectedPercent(BYTE value) {
+    return (value & 0x80) && (value & 0x7f) == 100 ? -1 : (value & 0x7f);
+}
+
 PollContext Poll(std::vector<std::vector<BYTE>> input, HidColl c = Collection(), bool open = true,
                  bool write = true) {
     replies = std::move(input);
@@ -96,18 +105,18 @@ int main() {
     expected[2] = 0x05;
     expected[4] = 0x38;
     expected[5] = 0x38;
-    // The real reply contains 57%, not charging; only this one GET is sent.
+    // Only this one GET is sent. Charging at 100% is withheld; a non-charging 100% is valid.
     for (BYTE value : {BYTE(0x00), BYTE(0x01), BYTE(0x39), BYTE(0x64), BYTE(0x80), BYTE(0xe4)}) {
         auto ctx = Poll({Reply(value)});
         CHECK(ctx.out.size() == 1 && opens == 1 && reads == 1);
         const auto& s = ctx.out[0];
         CHECK(s.key == L"ticktype:evo75s:2.4g" && s.name == L"EVO75s 2.4G");
         CHECK(s.kind == DeviceKind::Keyboard && s.via == L"2.4 GHz receiver");
-        CHECK(s.percent == (value & 0x7f));
+        CHECK(s.percent == ExpectedPercent(value));
         CHECK(s.charging == ((value & 0x80) != 0));
         CHECK(s.chargeKnown && !s.full && s.outcome == BatteryOutcome::Reported);
         CHECK(s.connected && !s.asleep);
-        CHECK(s.FullyCharged() == false);  // 100% while charging is still charging, not explicitly full
+        CHECK(!s.FullyCharged());  // a charging reply never certifies full charge
         CHECK(s.vid == 0x19F5 && s.pid == 0x8F17);
         CHECK(ctx.IsClaimed(0x19F5, 0x8F17));
         CHECK(writes == std::vector<std::vector<BYTE>>({expected}));
@@ -141,7 +150,7 @@ int main() {
     zeroCheck[40] = 0;
     CHECK(Poll({zeroCheck}).out.empty());  // response was changed without a matching checksum
 
-    // 7-bit levels above 100 must not wrap or be clamped. Bit 7 is the charging flag.
+    // 7-bit levels above 100 are still invalid. Only charging at 100% reports no level.
     for (int value = 0; value <= 0xff; ++value) {
         const int percent = value & 0x7f;
         auto ctx = Poll({Reply(static_cast<BYTE>(value))});
@@ -149,9 +158,79 @@ int main() {
             CHECK(ctx.out.empty() && !ctx.IsClaimed(0x19F5, 0x8F17));
             CHECK(writes == std::vector<std::vector<BYTE>>({expected}));
         } else {
-            CHECK(ctx.out.size() == 1 && ctx.out[0].percent == percent);
+            CHECK(ctx.out.size() == 1 && ctx.out[0].percent == ExpectedPercent(static_cast<BYTE>(value)));
             CHECK(ctx.out[0].charging == ((value & 0x80) != 0));
+            CHECK(ctx.out[0].chargeKnown && ctx.out[0].outcome == BatteryOutcome::Reported);
+            CHECK(!ctx.out[0].full && !ctx.out[0].FullyCharged());
         }
+    }
+
+    // Exercise the production resident-state policy with the driver's actual output. A charging
+    // placeholder is live knowledge of charging, not a fresh percentage or a full-charge event.
+    {
+        battery_state::Reading reading;
+        auto s = Poll({Reply(0xe4)}).out.at(0);
+        auto observed = battery_state::Observe(reading, s, 1000);
+        auto view = battery_state::Resolve(s, reading, 1000, 60000, true);
+        CHECK(!observed.sample && reading.percent == -1 && reading.tick == 0);
+        CHECK(view.percent == -1 && view.charging && !view.live && !view.full);
+        CHECK(view.state == battery_state::State::Unknown && view.reason == battery_state::Reason::Unavailable);
+        alerts::ChargedLatch latch;
+        CHECK(!alerts::ShouldNotifyCharged(s, -1, latch));
+        charge::Tracker tracker;
+        charge::Observe(tracker, s.charging, s.percent, 1000);
+        CHECK(charge::MinutesToFull(tracker, 1000) == -1);
+
+        // A non-charging baseline is shown normally and is retained throughout a charge.
+        s = Poll({Reply(0x39)}).out.at(0);
+        observed = battery_state::Observe(reading, s, 2000);
+        view = battery_state::Resolve(s, reading, 2000, 60000, true);
+        CHECK(observed.sample && reading.percent == 57 && reading.tick == 2000);
+        CHECK(view.percent == 57 && view.live && !view.charging && view.state == battery_state::State::Current);
+        for (std::uint64_t now : {62000ULL, 362000ULL, 2402000ULL}) {
+            s = Poll({Reply(0xe4)}).out.at(0);
+            observed = battery_state::Observe(reading, s, now);
+            view = battery_state::Resolve(s, reading, now, 60000, true);
+            CHECK(!observed.sample && reading.percent == 57 && reading.tick == 2000);
+            CHECK(view.percent == 57 && view.charging && !view.live && !view.full);
+            CHECK(view.state == battery_state::State::LastKnown && view.dim);
+            CHECK(view.reason == battery_state::Reason::Unavailable);
+            CHECK(s.percent == -1 && !s.FullyCharged());
+            CHECK(!alerts::ShouldNotifyCharged(s, 57, latch));
+        }
+
+        // A real charging percentage below 100% is still shown and does not certify full charge.
+        s = Poll({Reply(0xd2)}).out.at(0);  // 82%, charging
+        observed = battery_state::Observe(reading, s, 2402500);
+        view = battery_state::Resolve(s, reading, 2402500, 60000, true);
+        CHECK(observed.sample && s.percent == 82 && reading.percent == 82 && reading.tick == 2402500);
+        CHECK(view.percent == 82 && view.live && view.charging && !view.full && !view.dim);
+        CHECK(view.state == battery_state::State::Current && view.reason == battery_state::Reason::None);
+        CHECK(s.chargeKnown && s.outcome == BatteryOutcome::Reported && !s.FullyCharged());
+        CHECK(!alerts::ShouldNotifyCharged(s, 57, latch) && latch.observedCharging);
+
+        // Unplugging restores real levels, including zero and a real 100% on battery.
+        for (BYTE value : {BYTE(0x25), BYTE(0x00), BYTE(0x64)}) {
+            s = Poll({Reply(value)}).out.at(0);
+            observed = battery_state::Observe(reading, s, 2403000);
+            view = battery_state::Resolve(s, reading, 2403000, 60000, true);
+            CHECK(observed.sample && reading.percent == (value & 0x7f) && reading.tick == 2403000);
+            CHECK(view.percent == (value & 0x7f) && view.live && !view.charging && view.state == battery_state::State::Current);
+            CHECK(!view.full && s.chargeKnown && !s.FullyCharged());
+        }
+
+        // If the last real on-battery reading was 100%, it is still only a last-known level
+        // while charging, not evidence of a fresh 100% or of charge completion.
+        s = Poll({Reply(0xe4)}).out.at(0);
+        observed = battery_state::Observe(reading, s, 2463000);
+        view = battery_state::Resolve(s, reading, 2463000, 60000, true);
+        CHECK(!observed.sample && reading.percent == 100 && reading.tick == 2403000);
+        CHECK(view.percent == 100 && view.charging && !view.live && !view.full && view.dim);
+        CHECK(view.state == battery_state::State::LastKnown && view.reason == battery_state::Reason::Unavailable);
+        CHECK(!s.FullyCharged());
+        // Charging at 82% was seen earlier in the same plugged-in period; the placeholder must
+        // not turn into a completion event or reset the latch's observedCharging state.
+        CHECK(!alerts::ShouldNotifyCharged(s, 100, latch) && latch.observedCharging);
     }
 
     // Unrelated/unsolicited traffic and damaged replies do not consume the answer.
