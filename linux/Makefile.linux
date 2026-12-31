@@ -118,6 +118,7 @@ DRIVERS := \
     src/drivers/steelseries.cpp \
     src/drivers/steelseries_elite.cpp \
     src/drivers/switch_pro.cpp \
+    src/drivers/ticktype_evo75s.cpp \
     src/drivers/turtlebeach.cpp \
     src/drivers/vaxee.cpp \
     src/drivers/vgn.cpp \

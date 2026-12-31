@@ -110,6 +110,8 @@ test: test-registered test-update-core test-update-win test-update-signature
 	./build/rog_omni_driver_test.exe
 	$(CXX) $(CXXFLAGS) tests/nuphy_driver_test.cpp src/drivers/nuphy.cpp -o build/nuphy_driver_test.exe
 	./build/nuphy_driver_test.exe
+	$(CXX) $(CXXFLAGS) tests/ticktype_evo75s_driver_test.cpp src/drivers/ticktype_evo75s.cpp -o build/ticktype_evo75s_driver_test.exe
+	./build/ticktype_evo75s_driver_test.exe
 	$(CXX) $(CXXFLAGS) tests/ichip_keyboard_driver_test.cpp src/drivers/ichip_keyboard.cpp -o build/ichip_keyboard_driver_test.exe
 	./build/ichip_keyboard_driver_test.exe
 	$(CXX) $(CXXFLAGS) tests/nuphy_protocol_test.cpp -o build/nuphy_protocol_test.exe
