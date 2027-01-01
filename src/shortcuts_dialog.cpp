@@ -125,15 +125,15 @@ private:
         if (!KeyFree(c)) {
             level = Level::Bad;
             if (!hits.empty())
-                return TF(L"Already in use, probably by {app}: {what}", { { L"app", hits.front()->where }, { L"what", hits.front()->what } });
+                return TF(L"Already in use, probably by {app}: {what}", { { L"app", T(hits.front()->where) }, { L"what", T(hits.front()->what) } });
             return T(L"Windows or another running app already uses these keys.");
         }
         if (hits.empty()) { level = Level::Good; return T(L"Free: nothing known uses these keys."); }
         const auto* k = hits.front();
         level = Level::Warn;
         if (k->global)
-            return TF(L"{app} uses this when it runs: {what}", { { L"app", k->where }, { L"what", k->what } });
-        return TF(L"Inside {app}: {what}. BatteryHub would take these keys from it.", { { L"app", k->where }, { L"what", k->what } });
+            return TF(L"{app} uses this when it runs: {what}", { { L"app", T(k->where) }, { L"what", T(k->what) } });
+        return TF(L"Inside {app}: {what}. BatteryHub would take these keys from it.", { { L"app", T(k->where) }, { L"what", T(k->what) } });
     }
     void Judge() { message_ = Say(now_.combo, sel_, level_); Repaint(); }
 
@@ -145,7 +145,7 @@ private:
         Judge();
     }
     void Find() {
-        found_ = hotkeys::Search(TextOf(search_));
+        found_ = hotkeys::Search(TextOf(search_), [](const std::wstring& s) { return T(s); });
         foundScroll_ = 0;
         Repaint();
     }
