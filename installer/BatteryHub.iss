@@ -46,10 +46,18 @@ SignedUninstaller=yes
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
+Name: "brazilianportuguese"; MessagesFile: "compiler:Languages\BrazilianPortuguese.isl"
 Name: "chinesesimp"; MessagesFile: "Languages\ChineseSimplified.isl"
 
 [CustomMessages]
 english.AutostartTask=Start BatteryHub when I sign in to Windows
+brazilianportuguese.AutostartTask=Iniciar o BatteryHub quando eu entrar no Windows
+english.LaunchNow=Start BatteryHub now
+brazilianportuguese.LaunchNow=Iniciar o BatteryHub agora
+chinesesimp.LaunchNow=Start BatteryHub now
+english.SupportKofi=Enjoying BatteryHub? Support it on Ko-fi
+brazilianportuguese.SupportKofi=Está gostando do BatteryHub? Apoie o projeto no Ko-fi
+chinesesimp.SupportKofi=Enjoying BatteryHub? Support it on Ko-fi
 chinesesimp.AutostartTask=登录 Windows 时启动 BatteryHub
 
 [Tasks]
@@ -70,8 +78,8 @@ Type: files; Name: "{autoprograms}\Wireless Battery.lnk"
 Name: "{autoprograms}\BatteryHub"; Filename: "{app}\BatteryHub.exe"
 
 [Run]
-Filename: "{app}\BatteryHub.exe"; Description: "Start BatteryHub now"; Flags: nowait postinstall skipifsilent; Check: not IsUpdate
-Filename: "https://ko-fi.com/krisgfx"; Description: "Enjoying BatteryHub? Support it on Ko-fi"; Flags: shellexec postinstall unchecked skipifsilent nowait runasoriginaluser
+Filename: "{app}\BatteryHub.exe"; Description: "{cm:LaunchNow}"; Flags: nowait postinstall skipifsilent; Check: not IsUpdate
+Filename: "https://ko-fi.com/krisgfx"; Description: "{cm:SupportKofi}"; Flags: shellexec postinstall unchecked skipifsilent nowait runasoriginaluser
 
 [UninstallRun]
 Filename: "{app}\BatteryHub.exe"; Parameters: "--quit"; Flags: runhidden waituntilterminated; RunOnceId: "QuitApp"
