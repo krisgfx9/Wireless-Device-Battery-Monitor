@@ -38,15 +38,51 @@ struct ActiveCharge {
     std::wstring deviceName;
     int64_t startTime = 0;
     int64_t lastTime = 0;
+    int64_t fullTime = 0;
     int startPercent = -1;
     int lastPercent = -1;
     bool reportedFull = false;
     bool explicitPower = false;
+    bool persisted = false;
 };
 
 std::map<std::wstring, ActiveCharge> g_activeCharges;
 std::vector<ChargingSession> g_chargingSessions;
 constexpr size_t kMaxChargingSessions = 500;
+
+void UpsertChargingSessionLocked(const ChargingSession& sess) {
+    for (auto& existing : g_chargingSessions) {
+        if (existing.deviceKey == sess.deviceKey && std::llabs(existing.startTime - sess.startTime) <= 120) {
+            existing = sess;
+            return;
+        }
+    }
+    g_chargingSessions.push_back(sess);
+    if (g_chargingSessions.size() > kMaxChargingSessions) {
+        g_chargingSessions.erase(g_chargingSessions.begin());
+    }
+}
+
+bool FlushActiveChargeLocked(const std::wstring& key, ActiveCharge& c, int64_t endTime, int endPercent,
+                             bool forceComplete, const std::wstring& fallbackName) {
+    if (c.startPercent < 0 || endPercent < 0) return false;
+    const int64_t finishTime = (c.fullTime > c.startTime && endPercent >= 98) ? c.fullTime : endTime;
+    const int64_t durSec = finishTime - c.startTime;
+    if (durSec < 60) return false;
+    ChargingSession sess;
+    sess.deviceKey = key;
+    sess.deviceName = c.deviceName.empty() ? fallbackName : c.deviceName;
+    sess.startTime = c.startTime;
+    sess.endTime = finishTime;
+    sess.startPercent = c.startPercent;
+    sess.endPercent = endPercent;
+    sess.durationMinutes = std::max(1, static_cast<int>((durSec + 30) / 60));
+    sess.completed = c.reportedFull || forceComplete || (!c.explicitPower && endPercent >= 98);
+    sess.active = false;
+    UpsertChargingSessionLocked(sess);
+    c.persisted = true;
+    return true;
+}
 
 // Health records: key -> list of (timestamp, healthPercent, designMwh, fullMwh)
 struct HealthEntry {
@@ -252,6 +288,12 @@ void Initialize(bool demo) {
 
 void Shutdown() {
     AcquireSRWLockExclusive(&g_lock);
+    for (auto& [key, c] : g_activeCharges) {
+        if (!c.persisted && c.startPercent >= 0 && c.lastPercent >= 0) {
+            FlushActiveChargeLocked(key, c, c.lastTime, c.lastPercent, c.reportedFull, c.deviceName);
+        }
+    }
+    g_activeCharges.clear();
     SaveChargingHistoryDisk();
     SaveHealthDisk();
     ReleaseSRWLockExclusive(&g_lock);
@@ -274,43 +316,45 @@ void ObserveDevice(const DeviceStatus& s, int64_t now, int previousPercent) {
             c.startPercent = s.percent >= 0 ? s.percent : previousPercent;
             c.lastPercent = s.percent;
             c.reportedFull = s.FullyCharged();
+            if (c.reportedFull) c.fullTime = now;
             c.explicitPower = s.chargeKnown;
             g_activeCharges[s.key] = c;
         } else {
             // Ongoing charge session
-            itCharge->second.lastTime = now;
+            ActiveCharge& c = itCharge->second;
+            c.lastTime = now;
+            if (!s.name.empty()) c.deviceName = s.name;
             if (s.percent >= 0) {
-                if (itCharge->second.startPercent < 0) {
-                    itCharge->second.startTime = now;
-                    itCharge->second.startPercent = s.percent;
+                if (c.startPercent < 0) {
+                    c.startTime = now;
+                    c.startPercent = s.percent;
                 }
-                itCharge->second.lastPercent = s.percent;
+                c.lastPercent = s.percent;
             }
-            if (s.FullyCharged()) itCharge->second.reportedFull = true;
-            if (s.chargeKnown) itCharge->second.explicitPower = true;
+            const bool isFullNow = s.FullyCharged();
+            if (isFullNow && !c.reportedFull) {
+                c.reportedFull = true;
+                c.fullTime = now;
+            }
+            if (s.chargeKnown) c.explicitPower = true;
+            // Checkpoint completed full charges immediately so restarts/updates never lose them.
+            if (c.reportedFull && !c.persisted && c.startPercent >= 0 && c.lastPercent >= 0 && (now - c.startTime) >= 60) {
+                if (FlushActiveChargeLocked(s.key, c, now, c.lastPercent, true, s.name)) {
+                    SaveChargingHistoryDisk();
+                }
+            }
         }
     } else {
         if (itCharge != g_activeCharges.end()) {
             // Charging stopped: record session if it lasted at least 60 seconds
-            const ActiveCharge& c = itCharge->second;
-            int64_t durSec = now - c.startTime;
+            ActiveCharge& c = itCharge->second;
             const int endPercent = s.percent >= 0 ? s.percent : c.lastPercent;
-            if (durSec >= 60 && c.startPercent >= 0 && endPercent >= 0) {
-                ChargingSession sess;
-                sess.deviceKey = s.key;
-                sess.deviceName = c.deviceName.empty() ? s.name : c.deviceName;
-                sess.startTime = c.startTime;
-                sess.endTime = now;
-                sess.startPercent = c.startPercent;
-                sess.endPercent = endPercent;
-                sess.durationMinutes = static_cast<int>(durSec / 60);
-                sess.completed = c.reportedFull || s.full ||
-                                 (!c.explicitPower && !s.chargeKnown && sess.endPercent >= 98);
-                g_chargingSessions.push_back(sess);
-                if (g_chargingSessions.size() > kMaxChargingSessions) {
-                    g_chargingSessions.erase(g_chargingSessions.begin());
+            const bool completed = c.reportedFull || s.full ||
+                                   (!c.explicitPower && !s.chargeKnown && endPercent >= 98);
+            if (!c.persisted || (endPercent >= 0 && endPercent > c.lastPercent) || (completed && !c.reportedFull)) {
+                if (FlushActiveChargeLocked(s.key, c, now, endPercent, completed, s.name)) {
+                    SaveChargingHistoryDisk();
                 }
-                SaveChargingHistoryDisk();
             }
             g_activeCharges.erase(itCharge);
         }
@@ -583,6 +627,119 @@ std::vector<ChargingSession> GetAllChargingHistory() {
         return a.startTime > b.startTime; // newest first
     });
     return out;
+}
+
+std::vector<ChargingSession> GetActiveChargingSessions() {
+    AcquireSRWLockShared(&g_lock);
+    std::vector<ChargingSession> out;
+    for (const auto& [key, c] : g_activeCharges) {
+        if (c.startPercent < 0) continue;
+        const int endPct = c.lastPercent >= 0 ? c.lastPercent : c.startPercent;
+        const int64_t finishTime = (c.fullTime > c.startTime && endPct >= 98) ? c.fullTime : c.lastTime;
+        const int64_t durSec = std::max<int64_t>(0, finishTime - c.startTime);
+        // Ignore trivial sessions started while a device was already sitting full on cable (e.g. 100% -> 100%, 0 min).
+        if (c.startPercent >= 98 && endPct <= c.startPercent) continue;
+        ChargingSession s;
+        s.deviceKey = key;
+        s.deviceName = c.deviceName;
+        s.startTime = c.startTime;
+        s.endTime = finishTime;
+        s.startPercent = c.startPercent;
+        s.endPercent = endPct;
+        s.durationMinutes = static_cast<int>((durSec + 30) / 60);
+        s.completed = c.reportedFull || (!c.explicitPower && endPct >= 98);
+        s.active = true;
+        out.push_back(std::move(s));
+    }
+    ReleaseSRWLockShared(&g_lock);
+    std::stable_sort(out.begin(), out.end(), [](const ChargingSession& a, const ChargingSession& b) {
+        return a.startTime > b.startTime;
+    });
+    return out;
+}
+
+std::vector<ChargingSession> GetActiveChargingSessions(const std::wstring& deviceKey) {
+    auto all = GetActiveChargingSessions();
+    all.erase(std::remove_if(all.begin(), all.end(), [&](const ChargingSession& s) {
+        return s.deviceKey != deviceKey;
+    }), all.end());
+    return all;
+}
+
+void BackfillChargingHistory(const battery_history::Store& store,
+                             const std::map<std::wstring, std::wstring>& deviceNames) {
+    AcquireSRWLockExclusive(&g_lock);
+    if (g_demo) {
+        ReleaseSRWLockExclusive(&g_lock);
+        return;
+    }
+    std::map<std::wstring, std::vector<battery_history::Sample>> byKey;
+    for (const auto& sample : store.samples) {
+        byKey[sample.key].push_back(sample);
+    }
+    bool changed = false;
+    for (auto& [key, pts] : byKey) {
+        std::stable_sort(pts.begin(), pts.end(), [](const battery_history::Sample& a, const battery_history::Sample& b) {
+            return a.timestamp < b.timestamp;
+        });
+        size_t i = 0;
+        while (i < pts.size()) {
+            if (!pts[i].charging) { ++i; continue; }
+            size_t runStart = i;
+            size_t runEnd = i;
+            while (runEnd + 1 < pts.size() && pts[runEnd + 1].charging &&
+                   pts[runEnd + 1].timestamp - pts[runEnd].timestamp <= 4 * 3600) {
+                ++runEnd;
+            }
+            // Pick the first sample reaching peak percent so trickle-charge idle time doesn't inflate duration.
+            size_t bestIdx = runStart;
+            for (size_t j = runStart + 1; j <= runEnd; ++j) {
+                if (pts[j].percent > pts[bestIdx].percent) bestIdx = j;
+            }
+            const int64_t startTime = pts[runStart].timestamp;
+            const int64_t endTime = pts[bestIdx].timestamp;
+            const int startPct = pts[runStart].percent;
+            const int endPct = pts[bestIdx].percent;
+            const int64_t durSec = endTime - startTime;
+            if (durSec >= 60 && (endPct > startPct || endPct >= 98)) {
+                bool overlaps = false;
+                for (const auto& existing : g_chargingSessions) {
+                    if (existing.deviceKey != key) continue;
+                    if (existing.startTime <= pts[runEnd].timestamp + 1800 &&
+                        existing.endTime >= startTime - 1800) {
+                        overlaps = true;
+                        break;
+                    }
+                }
+                if (!overlaps) {
+                    ChargingSession s;
+                    s.deviceKey = key;
+                    auto nameIt = deviceNames.find(key);
+                    s.deviceName = (nameIt != deviceNames.end() && !nameIt->second.empty()) ? nameIt->second : key;
+                    s.startTime = startTime;
+                    s.endTime = endTime;
+                    s.startPercent = startPct;
+                    s.endPercent = endPct;
+                    s.durationMinutes = std::max(1, static_cast<int>((durSec + 30) / 60));
+                    s.completed = endPct >= 98;
+                    s.active = false;
+                    g_chargingSessions.push_back(std::move(s));
+                    changed = true;
+                }
+            }
+            i = runEnd + 1;
+        }
+    }
+    if (changed) {
+        std::stable_sort(g_chargingSessions.begin(), g_chargingSessions.end(),
+                         [](const ChargingSession& a, const ChargingSession& b) { return a.startTime < b.startTime; });
+        if (g_chargingSessions.size() > kMaxChargingSessions) {
+            g_chargingSessions.erase(g_chargingSessions.begin(),
+                g_chargingSessions.begin() + (g_chargingSessions.size() - kMaxChargingSessions));
+        }
+        SaveChargingHistoryDisk();
+    }
+    ReleaseSRWLockExclusive(&g_lock);
 }
 
 void RecordChargingSession(const ChargingSession& s) {

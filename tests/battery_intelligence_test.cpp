@@ -229,6 +229,62 @@ int main() {
         assert(compAll.size() == 3);
     }
 
+    // 13. Live charging tracking & immediate checkpoint when reaching full charge
+    {
+        const std::wstring razerKey = L"razer:00B7";
+        ClearChargingHistory(razerKey);
+        DeviceStatus st;
+        st.key = razerKey;
+        st.name = L"Razer DeathAdder V3 Pro";
+        st.connected = true;
+        st.charging = true;
+        st.percent = 38;
+        ObserveDevice(st, now + 1000);
+
+        auto live = GetActiveChargingSessions(razerKey);
+        assert(live.size() == 1 && live[0].active && !live[0].completed && live[0].startPercent == 38);
+
+        st.percent = 77;
+        ObserveDevice(st, now + 3100);
+        st.percent = 100;
+        ObserveDevice(st, now + 4944); // 65.7 min later, reached 100%
+
+        // Full charge is checkpointed immediately even before unplugging.
+        auto saved = GetChargingHistory(razerKey);
+        assert(saved.size() == 1);
+        assert(saved[0].startPercent == 38 && saved[0].endPercent == 100);
+        assert(saved[0].completed);
+        assert(saved[0].durationMinutes >= 65 && saved[0].durationMinutes <= 66);
+
+        // Unplugging later does not create a duplicate session.
+        st.charging = false;
+        ObserveDevice(st, now + 7200);
+        saved = GetChargingHistory(razerKey);
+        assert(saved.size() == 1);
+        assert(GetActiveChargingSessions(razerKey).empty());
+        ClearChargingHistory(razerKey);
+    }
+
+    // 14. Shutdown flushes active charging sessions instead of dropping them
+    {
+        const std::wstring kbKey = L"kb:shutdown";
+        ClearChargingHistory(kbKey);
+        DeviceStatus kb;
+        kb.key = kbKey;
+        kb.name = L"Wireless Keyboard";
+        kb.connected = true;
+        kb.charging = true;
+        kb.percent = 40;
+        ObserveDevice(kb, now + 10000);
+        kb.percent = 75;
+        ObserveDevice(kb, now + 11800); // 30 min later, still charging
+        Shutdown();
+        auto saved = GetChargingHistory(kbKey);
+        assert(saved.size() == 1 && saved[0].startPercent == 40 && saved[0].endPercent == 75 && !saved[0].completed);
+        assert(saved[0].durationMinutes == 30);
+        ClearChargingHistory(kbKey);
+    }
+
     std::puts("Battery Intelligence unit tests passed");
     return 0;
 }

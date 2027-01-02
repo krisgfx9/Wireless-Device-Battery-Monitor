@@ -58,6 +58,7 @@ struct ChargingSession {
     int endPercent = -1;             // 0..100
     int durationMinutes = 0;
     bool completed = false;          // True if fully charged (>= 98% or full flag)
+    bool active = false;             // True while still on external power
 };
 
 // Device consumption comparison entry
@@ -100,8 +101,12 @@ BatteryHealthResult GetBatteryHealth(const std::wstring& deviceKey,
 // Charging history retrieval and management
 std::vector<ChargingSession> GetChargingHistory(const std::wstring& deviceKey);
 std::vector<ChargingSession> GetAllChargingHistory();
+std::vector<ChargingSession> GetActiveChargingSessions();
+std::vector<ChargingSession> GetActiveChargingSessions(const std::wstring& deviceKey);
 void RecordChargingSession(const ChargingSession& session);
 void ClearChargingHistory(const std::wstring& deviceKey);
+void BackfillChargingHistory(const battery_history::Store& store,
+                             const std::map<std::wstring, std::wstring>& deviceNames);
 
 // Device battery consumption comparisons
 std::vector<DeviceConsumptionEntry> CompareConsumption(
